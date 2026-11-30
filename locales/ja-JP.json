@@ -186,7 +186,13 @@
     "display_short": "ディスプレイ",
     "display_free": "自由配置",
     "display_primary": "メイン",
-    "display_nth": "ディスプレイ {n}"
+    "display_nth": "ディスプレイ {n}",
+    "section_plugins": "ローカルコンパニオンプラグイン",
+    "plugins_open_dir": "プラグインフォルダを開く",
+    "plugins_reload": "再スキャン",
+    "plugins_hint": "信頼できるローカル companions/ の 2D プラグインのみ読み込みます（MCP からの書込不可）",
+    "plugins_loaded_count": "{count} 件読み込み済み",
+    "plugins_empty": "プラグインが見つかりません · companions/ に配置してください"
   },
   "privacy": {
     "keys_hidden": "🔒 パスワード入力中 · キー非表示",
@@ -291,6 +297,10 @@
     "interact_menu": "反応・ガード",
     "system_menu": "環境設定",
     "quit": "KuroCat を終了",
-    "feed_treat": "🐟 猫おやつをあげる"
+    "feed_treat": "🐟 猫おやつをあげる",
+    "plugins_menu": "コンパニオンプラグイン",
+    "plugins_toggle": "ローカルプラグインを有効化（信頼済みのみ）",
+    "plugins_open_dir": "プラグインフォルダを開く (companions/)",
+    "plugins_reload": "プラグインを再スキャン"
   }
 }

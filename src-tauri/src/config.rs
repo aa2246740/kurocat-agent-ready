@@ -395,7 +395,7 @@ pub fn normalize_cat_name_tags(
             break;
         }
         let id = k.trim().to_string();
-        if id.is_empty() || id == "dafeiyu" {
+        if id.is_empty() || crate::cats::is_companion_skin_id(&id) {
             continue;
         }
         out.insert(
@@ -654,6 +654,8 @@ pub struct AppSettings {
     pub treat_flavor: String,
     #[serde(default)]
     pub treat_fed_count: u32,
+    #[serde(default)]
+    pub companion_plugins_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -708,6 +710,7 @@ impl Default for AppSettings {
             language: default_language(),
             treat_flavor: default_treat_flavor(),
             treat_fed_count: 0,
+            companion_plugins_enabled: false,
         }
     }
 }

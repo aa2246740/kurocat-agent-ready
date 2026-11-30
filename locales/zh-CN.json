@@ -186,7 +186,13 @@
     "display_short": "显示屏幕",
     "display_free": "自由摆放",
     "display_primary": "主显示器",
-    "display_nth": "显示器 {n}"
+    "display_nth": "显示器 {n}",
+    "section_plugins": "本地伴侣插件",
+    "plugins_open_dir": "打开插件目录",
+    "plugins_reload": "重新扫描",
+    "plugins_hint": "仅加载本地 companions/ 目录中信任的 2D 伴侣插件（MCP 不可写脚本）",
+    "plugins_loaded_count": "已加载 {count} 个",
+    "plugins_empty": "未发现插件 · 请将插件包放入 companions/ 目录"
   },
   "privacy": {
     "keys_hidden": "🔒 密码输入中 · 已隐藏按键",
@@ -291,6 +297,10 @@
     "interact_menu": "陪伴与互动",
     "system_menu": "偏好与系统",
     "quit": "退出 KuroCat",
-    "feed_treat": "🐟 喂一根猫条"
+    "feed_treat": "🐟 喂一根猫条",
+    "plugins_menu": "本地伴侣插件",
+    "plugins_toggle": "启用本地伴侣插件（仅限信任代码）",
+    "plugins_open_dir": "打开插件目录 (companions/)",
+    "plugins_reload": "重新扫描插件"
   }
 }

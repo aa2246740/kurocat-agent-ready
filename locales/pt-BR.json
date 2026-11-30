@@ -186,7 +186,13 @@
     "display_short": "Monitor",
     "display_free": "Posição livre",
     "display_primary": "Principal",
-    "display_nth": "Monitor {n}"
+    "display_nth": "Monitor {n}",
+    "section_plugins": "Plugins locais",
+    "plugins_open_dir": "Abrir pasta",
+    "plugins_reload": "Reescanear",
+    "plugins_hint": "Carrega pacotes 2D locais confiáveis de companions/ (MCP não pode gravar scripts)",
+    "plugins_loaded_count": "{count} carregados",
+    "plugins_empty": "Nenhum plugin · coloque pacotes em companions/"
   },
   "privacy": {
     "keys_hidden": "🔒 Senha · teclas ocultas",
@@ -291,6 +297,10 @@
     "interact_menu": "Companhia",
     "system_menu": "Preferências",
     "quit": "Sair do KuroCat",
-    "feed_treat": "🐟 Dar petisco de gato"
+    "feed_treat": "🐟 Dar petisco de gato",
+    "plugins_menu": "Plugins de Companheiro",
+    "plugins_toggle": "Ativar plugins locais (somente confiáveis)",
+    "plugins_open_dir": "Abrir pasta de plugins (companions/)",
+    "plugins_reload": "Reescanear plugins"
   }
 }

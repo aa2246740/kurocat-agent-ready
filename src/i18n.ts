@@ -148,7 +148,16 @@ export function t(key: string, vars?: Record<string, string | number>): string {
   return out;
 }
 
-export function localizeBreedName(id: string, fallbackName: string, builtin?: boolean): string {
+export function localizeBreedName(
+  id: string,
+  fallbackName: string,
+  builtin?: boolean,
+  localizedNames?: Record<string, string>,
+): string {
+  if (localizedNames) {
+    const exact = localizedNames[activeLocale] ?? localizedNames['en-US'];
+    if (exact && exact.trim()) return exact.trim();
+  }
   if (builtin !== false) {
     const key = `breeds.${id}`;
     const localized = FLAT_CATALOGS[activeLocale]?.[key];

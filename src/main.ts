@@ -18,7 +18,12 @@ import {
   type AgentCompanionEvent,
 } from './agentCompanion';
 import { applyPetInteraction, type PetInteractionEvent } from './petInteraction';
-import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
+import {
+  DEFAULT_BUILTIN_CATS,
+  isHumanoidSkin,
+  syncCompanionSkinCatalog,
+  type CatSkinConfig,
+} from './catSkins';
 import {
   buildNameTagConfigForCat,
   isNameTagMaterial,
@@ -98,6 +103,7 @@ interface AppSettings {
   language?: string;
   treatFlavor?: TreatFlavor;
   treatFedCount?: number;
+  companionPluginsEnabled?: boolean;
 }
 
 type InputEvent =
@@ -221,6 +227,7 @@ let settings: AppSettings = {
   language: 'auto',
   treatFlavor: 'tuna',
   treatFedCount: 0,
+  companionPluginsEnabled: false,
 };
 
 let catList: CatSkinConfig[] = [...DEFAULT_BUILTIN_CATS];
@@ -295,6 +302,9 @@ let appliedCatId: string | null = null;
 let appliedCatSkin: CatSkinConfig | null = null;
 engine.onDeepSleep = () => {
   void invoke('trim_idle_memory').catch(() => {});
+};
+engine.onPluginLoadError = (skin) => {
+  showUpdateToast(`⚠️ ${skin.name} plugin failed to load`, { autoHideMs: 3600, kind: 'transient' });
 };
 
 let lastPetSyncAt = 0;
@@ -417,7 +427,7 @@ function handleTreatEngineUpdate(source: '2d' | '3d', st: TreatStatusSnapshot): 
 }
 
 function startTreatModeDesktop(flavor?: string): void {
-  if (privacyActive || settings.catBreed === 'dafeiyu') {
+  if (privacyActive || isHumanoidSkin(settings.catBreed)) {
     void invoke('set_treat_active', { active: false }).catch(() => {});
     return;
   }
@@ -888,7 +898,7 @@ function schedule3dDisposeIf2D(): void {
 }
 
 function shouldWearHeadphonesNow(): boolean {
-  if (settings.catBreed === 'dafeiyu') return false;
+  if (isHumanoidSkin(settings.catBreed)) return false;
   const hm: HeadphoneMode =
     settings.headphoneMode === 'auto' || settings.headphoneMode === 'on'
       ? settings.headphoneMode
@@ -899,7 +909,7 @@ function shouldWearHeadphonesNow(): boolean {
 }
 
 function shouldUseTabletNow(): boolean {
-  if (settings.catBreed === 'dafeiyu') return false;
+  if (isHumanoidSkin(settings.catBreed)) return false;
   const tm =
     settings.tabletMode === 'mouse' || settings.tabletMode === 'tablet'
       ? settings.tabletMode
@@ -910,7 +920,7 @@ function shouldUseTabletNow(): boolean {
 }
 
 function shouldUseGamepadNow(): boolean {
-  if (settings.catBreed === 'dafeiyu') return false;
+  if (isHumanoidSkin(settings.catBreed)) return false;
   const gm =
     settings.gamepadMode === 'off' || settings.gamepadMode === 'on'
       ? settings.gamepadMode
@@ -923,7 +933,7 @@ function shouldUseGamepadNow(): boolean {
 function wants3DNow(): boolean {
   return (
     settings.renderMode !== '2d' &&
-    settings.catBreed !== 'dafeiyu' &&
+    !isHumanoidSkin(settings.catBreed) &&
     !tailPickerOpen &&
     !isWin7Ulw &&
     !webgl3dUnavailable
@@ -955,7 +965,7 @@ function syncEngine3DState(): void {
   if (activeCat && !engine3d.isHandoverActive()) {
     engine3d.setCatSkin(activeCat);
   }
-  engine3d.setCollar(activeCat?.id === 'dafeiyu' ? 'none' : collar);
+  engine3d.setCollar(isHumanoidSkin(activeCat?.id) ? 'none' : collar);
   engine3d.setNameTag(
     buildNameTagConfigForCat({
       catId: activeCat?.id ?? settings.catBreed,
@@ -1083,7 +1093,12 @@ function activateRenderEngine(): void {
 }
 
 function formatBreedPillLabel(cat: CatSkinConfig): string {
-  const displayName = localizeBreedName(cat.id, cat.name, cat.builtin);
+  const displayName = localizeBreedName(
+    cat.id,
+    cat.name,
+    cat.builtin,
+    cat.plugin?.localizedNames,
+  );
   if (cat.emoji) {
     return displayName.startsWith(cat.emoji) ? displayName : `${cat.emoji} ${displayName}`;
   }
@@ -1092,7 +1107,12 @@ function formatBreedPillLabel(cat: CatSkinConfig): string {
 
 function formatHeaderCatName(cat: CatSkinConfig): string {
   const emoji = cat.emoji || '🐱';
-  const displayName = localizeBreedName(cat.id, cat.name, cat.builtin);
+  const displayName = localizeBreedName(
+    cat.id,
+    cat.name,
+    cat.builtin,
+    cat.plugin?.localizedNames,
+  );
   const bareName =
     cat.emoji && displayName.startsWith(cat.emoji)
       ? displayName.slice(cat.emoji.length).trimStart()
@@ -1221,6 +1241,7 @@ function syncMenuUI(): void {
     btnAutostartAdmin.classList.toggle('hidden', !adminStatus.supported);
   }
   setCheck('chk-mcp', settings.mcpEnabled);
+  setCheck('chk-plugins', Boolean(settings.companionPluginsEnabled));
 
   if (!sliderDragging) {
     updateScaleSliderVisual(settings.scale);
@@ -1284,7 +1305,7 @@ function syncMenuUI(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-collar]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.collar === collarColor);
   });
-  const isDafeiyu = settings.catBreed === 'dafeiyu';
+  const isHumanoid = isHumanoidSkin(settings.catBreed);
   const curBreedId = (settings.catBreed || 'black').trim();
   const activeTagEntry: CatNameTagEntry = resolveCatNameTagEntry(
     curBreedId,
@@ -1294,23 +1315,23 @@ function syncMenuUI(): void {
   );
   const breedSwitched = lastSyncedTagBreed !== curBreedId;
   lastSyncedTagBreed = curBreedId;
-  if (isDafeiyu && treatModeActive) {
+  if (isHumanoid && treatModeActive) {
     cleanupTreatModeDesktop(true);
   }
   const legacyTreatBtnEl = document.getElementById('btn-legacy-feed-treat');
   if (legacyTreatBtnEl) {
-    legacyTreatBtnEl.classList.toggle('hidden', isDafeiyu);
+    legacyTreatBtnEl.classList.toggle('hidden', isHumanoid);
   }
   const renderModeRowEl = document.getElementById('render-mode-row');
   if (renderModeRowEl) {
-    renderModeRowEl.classList.toggle('hidden', isDafeiyu);
+    renderModeRowEl.classList.toggle('hidden', isHumanoid);
   }
   const collarRowEl = document.getElementById('collar-row');
   if (collarRowEl) {
-    collarRowEl.classList.toggle('hidden', isDafeiyu);
+    collarRowEl.classList.toggle('hidden', isHumanoid);
   }
   if (nameTagRowEl) {
-    nameTagRowEl.classList.toggle('hidden', isDafeiyu);
+    nameTagRowEl.classList.toggle('hidden', isHumanoid);
   }
   if (
     nameTagInputEl &&
@@ -1325,7 +1346,7 @@ function syncMenuUI(): void {
   if (nameTagMatRowEl) {
     nameTagMatRowEl.classList.toggle(
       'hidden',
-      isDafeiyu || activeTagEntry.name.length === 0 || collarColor === 'none',
+      isHumanoid || activeTagEntry.name.length === 0 || collarColor === 'none',
     );
   }
   document.querySelectorAll<HTMLButtonElement>('[data-tagmat]').forEach((btn) => {
@@ -1343,7 +1364,7 @@ function syncMenuUI(): void {
   });
   const headphoneRowEl = document.getElementById('headphone-row');
   if (headphoneRowEl) {
-    headphoneRowEl.classList.toggle('hidden', settings.catBreed === 'dafeiyu');
+    headphoneRowEl.classList.toggle('hidden', isHumanoid);
   }
 
   const tabletMode =
@@ -1355,7 +1376,7 @@ function syncMenuUI(): void {
   });
   const tabletRowEl = document.getElementById('tablet-row');
   if (tabletRowEl) {
-    tabletRowEl.classList.toggle('hidden', settings.catBreed === 'dafeiyu');
+    tabletRowEl.classList.toggle('hidden', isHumanoid);
   }
 
   const gamepadMode =
@@ -1372,11 +1393,11 @@ function syncMenuUI(): void {
   });
   const eyeGazeRowEl = document.getElementById('eye-gaze-row');
   if (eyeGazeRowEl) {
-    eyeGazeRowEl.classList.toggle('hidden', settings.catBreed === 'dafeiyu');
+    eyeGazeRowEl.classList.toggle('hidden', isHumanoid);
   }
   const gamepadRowEl = document.getElementById('gamepad-row');
   if (gamepadRowEl) {
-    gamepadRowEl.classList.toggle('hidden', settings.catBreed === 'dafeiyu');
+    gamepadRowEl.classList.toggle('hidden', isHumanoid);
   }
 
   const headerEl = document.getElementById('menu-header');
@@ -1416,7 +1437,7 @@ function syncMenuUI(): void {
     active3d &&
     engine3d &&
     !engine3d.isContextLost() &&
-    prevCatId !== 'dafeiyu' &&
+    !isHumanoidSkin(prevCatId) &&
     activeCat
   ) {
     engine3d.transitionToSkin(activeCat, prevCatSkin ?? undefined);
@@ -1959,6 +1980,8 @@ async function bootstrap(): Promise<void> {
     lastKnownLockState = settings.clickThroughLocked;
     if (Array.isArray(loadedCats) && loadedCats.length > 0) {
       catList = loadedCats;
+      syncCompanionSkinCatalog(catList);
+      engine.pruneExternalCompanions(new Set(catList.filter((c) => c.plugin).map((c) => c.id)));
     }
     if (loadedVer) {
       appVersion = loadedVer;
@@ -2162,6 +2185,8 @@ async function bootstrap(): Promise<void> {
   await listen<CatSkinConfig[]>('kuro-cats', (ev) => {
     if (Array.isArray(ev.payload) && ev.payload.length > 0) {
       catList = ev.payload;
+      syncCompanionSkinCatalog(catList);
+      engine.pruneExternalCompanions(new Set(catList.filter((c) => c.plugin).map((c) => c.id)));
       syncMenuUI();
     }
   });
@@ -3279,7 +3304,7 @@ async function bootstrap(): Promise<void> {
     const flush = () => {
       nameTagDebounceTimer = null;
       const curId = (settings.catBreed || 'black').trim();
-      if (curId === 'dafeiyu') return;
+      if (isHumanoidSkin(curId)) return;
       const activeCat = catList.find((c) => c.id === curId) ?? catList[0];
       const curEntry = resolveCatNameTagEntry(
         curId,
@@ -3367,7 +3392,7 @@ async function bootstrap(): Promise<void> {
         nameTagInputEl.value = '';
       }
       const curId = (settings.catBreed || 'black').trim();
-      if (curId === 'dafeiyu') return;
+      if (isHumanoidSkin(curId)) return;
       const activeCat = catList.find((c) => c.id === curId) ?? catList[0];
       const curEntry = resolveCatNameTagEntry(
         curId,
@@ -3447,7 +3472,7 @@ async function bootstrap(): Promise<void> {
     const tagMatAttr = target.dataset.tagmat;
     if (isNameTagMaterial(tagMatAttr)) {
       const curId = (settings.catBreed || 'black').trim();
-      if (curId !== 'dafeiyu') {
+      if (!isHumanoidSkin(curId)) {
         const activeCat = catList.find((c) => c.id === curId) ?? catList[0];
         const curEntry = resolveCatNameTagEntry(
           curId,
@@ -3595,6 +3620,14 @@ async function bootstrap(): Promise<void> {
         break;
       case 'toggle-mcp':
         void applySettingsPatch({ mcpEnabled: !settings.mcpEnabled });
+        break;
+      case 'toggle-plugins':
+        void applySettingsPatch({
+          companionPluginsEnabled: !settings.companionPluginsEnabled,
+        });
+        break;
+      case 'open-plugins-dir':
+        void invoke('open_companion_plugins_dir').catch(() => {});
         break;
       case 'copy-mcp':
         void copyMcpConfig();

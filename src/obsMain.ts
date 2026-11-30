@@ -12,7 +12,12 @@ import {
   type AgentCompanionEvent,
 } from './agentCompanion';
 import { applyPetInteraction, type PetInteractionEvent } from './petInteraction';
-import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
+import {
+  DEFAULT_BUILTIN_CATS,
+  isHumanoidSkin,
+  syncCompanionSkinCatalog,
+  type CatSkinConfig,
+} from './catSkins';
 import {
   buildNameTagConfigForCat,
   isNameTagMaterial,
@@ -345,7 +350,7 @@ function setupLiveModeUI(): void {
 }
 
 function computeObsHeadphonesOn(activeCat: CatSkinConfig | undefined): boolean {
-  if (activeCat?.id === 'dafeiyu') return false;
+  if (isHumanoidSkin(activeCat?.id)) return false;
   const hm: ObsHeadphoneMode =
     overrideHeadphones ||
     (currentSettings.headphoneMode === 'auto' || currentSettings.headphoneMode === 'on'
@@ -357,7 +362,7 @@ function computeObsHeadphonesOn(activeCat: CatSkinConfig | undefined): boolean {
 }
 
 function computeObsTabletOn(activeCat: CatSkinConfig | undefined): boolean {
-  if (activeCat?.id === 'dafeiyu') return false;
+  if (isHumanoidSkin(activeCat?.id)) return false;
   const tm =
     overrideTablet ||
     (currentSettings.tabletMode === 'mouse' || currentSettings.tabletMode === 'tablet'
@@ -369,7 +374,7 @@ function computeObsTabletOn(activeCat: CatSkinConfig | undefined): boolean {
 }
 
 function computeObsGamepadOn(activeCat: CatSkinConfig | undefined): boolean {
-  if (activeCat?.id === 'dafeiyu') return false;
+  if (isHumanoidSkin(activeCat?.id)) return false;
   const gm =
     overrideGamepad ||
     (currentSettings.gamepadMode === 'off' || currentSettings.gamepadMode === 'on'
@@ -383,7 +388,7 @@ function computeObsGamepadOn(activeCat: CatSkinConfig | undefined): boolean {
 function wantsObs3D(activeCat: CatSkinConfig | undefined, mode: ObsRenderMode): boolean {
   return mode === '3d' &&
     !webglBlocked &&
-    activeCat?.id !== 'dafeiyu';
+    !isHumanoidSkin(activeCat?.id);
 }
 
 function syncObs3D(
@@ -414,7 +419,7 @@ function syncObs3D(
     engine3d.showKeyBubbles = showBubbles;
     engine3d.setRenderStyle('3d');
     if (activeCat && !engine3d.isHandoverActive()) engine3d.setCatSkin(activeCat);
-    engine3d.setCollar(activeCat?.id === 'dafeiyu' ? 'none' : collar);
+    engine3d.setCollar(isHumanoidSkin(activeCat?.id) ? 'none' : collar);
     engine3d.setNameTag(nameTagCfg);
     engine3d.setHeadphones(computeObsHeadphonesOn(activeCat));
     engine3d.setTabletActive(computeObsTabletOn(activeCat));
@@ -511,14 +516,14 @@ function applyState(): void {
   const allowObsHandover = currentSettings.laoWuHandover !== false && !privacyActive;
 
   engine.setCatAppearance(nextObsId, activeCat);
-  if (!allowObsHandover || mode !== '3d' || nextObsId === 'dafeiyu' || webglBlocked) {
+  if (!allowObsHandover || mode !== '3d' || isHumanoidSkin(nextObsId) || webglBlocked) {
     engine3d?.cancelHandover();
   } else if (
     obsBreedChanged &&
     active3d &&
     engine3d &&
     !engine3d.isContextLost() &&
-    prevObsId !== 'dafeiyu' &&
+    !isHumanoidSkin(prevObsId) &&
     activeCat
   ) {
     engine3d.transitionToSkin(activeCat, prevObsSkin ?? undefined);
@@ -637,6 +642,8 @@ async function connectTauriLive(): Promise<void> {
     }
     if (Array.isArray(loadedCats) && loadedCats.length > 0) {
       catList = loadedCats;
+      syncCompanionSkinCatalog(catList);
+      engine.pruneExternalCompanions(new Set(catList.filter((c) => c.plugin).map((c) => c.id)));
     }
     gameActive = Boolean(loadedGameActive);
     tabletActive = Boolean(loadedTabletActive);
@@ -663,6 +670,8 @@ async function connectTauriLive(): Promise<void> {
       listen<CatSkinConfig[]>('kuro-cats', (ev) => {
         if (Array.isArray(ev.payload) && ev.payload.length > 0) {
           catList = ev.payload;
+          syncCompanionSkinCatalog(catList);
+          engine.pruneExternalCompanions(new Set(catList.filter((c) => c.plugin).map((c) => c.id)));
           applyState();
         }
       }),
@@ -735,6 +744,8 @@ function connectStream(): void {
       const snap = JSON.parse((ev as MessageEvent).data) as ObsStateSnapshot;
       if (Array.isArray(snap.cats) && snap.cats.length > 0) {
         catList = snap.cats;
+        syncCompanionSkinCatalog(catList);
+        engine.pruneExternalCompanions(new Set(catList.filter((c) => c.plugin).map((c) => c.id)));
       }
       if (typeof snap.resolvedLocale === 'string' && snap.resolvedLocale.trim()) {
         resolvedObsLocale = snap.resolvedLocale.trim();
@@ -781,6 +792,8 @@ function connectStream(): void {
       const next = JSON.parse((ev as MessageEvent).data) as CatSkinConfig[];
       if (Array.isArray(next) && next.length > 0) {
         catList = next;
+        syncCompanionSkinCatalog(catList);
+        engine.pruneExternalCompanions(new Set(catList.filter((c) => c.plugin).map((c) => c.id)));
         applyState();
       }
     } catch {}

@@ -934,6 +934,31 @@
               <div class="live-guide-hint" data-i18n="menu.live_guide_hint">窗口捕获选 KuroCat Live → 开绿幕抠图</div>
             </div>
           </section>
+
+          <!-- Card 5: Local Companion Plugins (Opt-in, disabled by default) -->
+          <section class="menu-card collapsible-card" id="plugins-card">
+            <button class="toggle-row card-toggle-head" data-action="toggle-plugins" type="button" role="switch" aria-checked="false" id="sw-plugins">
+              <span class="toggle-label-wrap">
+                <svg class="section-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 2l3 3h4v4l3 3-3 3v4h-4l-3 3-3-3H5v-4l-3-3 3-3V5h4l3-3z"></path>
+                </svg>
+                <span class="toggle-label" data-i18n="menu.section_plugins">本地伴侣插件</span>
+                <span class="port-pill hidden" id="plugins-count-pill"></span>
+              </span>
+              <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+            </button>
+            <div class="collapsible-body hidden" id="plugins-card-body">
+              <div class="mcp-copy-row">
+                <button class="mcp-copy-btn" data-action="open-plugins-dir" id="btn-open-plugins-dir" type="button">
+                  <span data-i18n="menu.plugins_open_dir">打开插件目录</span>
+                </button>
+                <button class="mcp-copy-btn" data-action="reload-plugins" id="btn-reload-plugins" type="button">
+                  <span id="plugins-reload-label" data-i18n="menu.plugins_reload">重新扫描</span>
+                </button>
+              </div>
+              <div class="live-guide-hint" id="plugins-status-hint" data-i18n="menu.plugins_hint">仅加载本地 companions/ 目录中信任的 2D 伴侣插件（MCP 不可写脚本）</div>
+            </div>
+          </section>
         </div>
       </div>
 

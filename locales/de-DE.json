@@ -186,7 +186,13 @@
     "display_short": "Bildschirm",
     "display_free": "Freie Position",
     "display_primary": "Hauptbildschirm",
-    "display_nth": "Bildschirm {n}"
+    "display_nth": "Bildschirm {n}",
+    "section_plugins": "Lokale Begleiter-Plugins",
+    "plugins_open_dir": "Ordner öffnen",
+    "plugins_reload": "Neu scannen",
+    "plugins_hint": "Lädt vertrauenswürdige lokale 2D-Pakete aus companions/ (MCP kann keine Skripte schreiben)",
+    "plugins_loaded_count": "{count} geladen",
+    "plugins_empty": "Keine Plugins gefunden · Pakete in companions/ ablegen"
   },
   "privacy": {
     "keys_hidden": "🔒 Passwort · Tasten verborgen",
@@ -291,6 +297,10 @@
     "interact_menu": "Begleiter",
     "system_menu": "Einstellungen",
     "quit": "KuroCat beenden",
-    "feed_treat": "🐟 Katzen-Snack füttern"
+    "feed_treat": "🐟 Katzen-Snack füttern",
+    "plugins_menu": "Begleiter-Plugins",
+    "plugins_toggle": "Lokale Begleiter-Plugins aktivieren (nur vertrauenswürdig)",
+    "plugins_open_dir": "Plugin-Ordner öffnen (companions/)",
+    "plugins_reload": "Plugins neu scannen"
   }
 }

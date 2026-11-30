@@ -26,6 +26,8 @@ pub mod input_hook;
 pub mod mcp;
 #[path = "../../src-tauri/src/obs.rs"]
 pub mod obs;
+#[path = "../../src-tauri/src/plugins.rs"]
+pub mod plugins;
 #[path = "../../src-tauri/src/privacy.rs"]
 pub mod privacy;
 #[path = "../../src-tauri/src/updater.rs"]

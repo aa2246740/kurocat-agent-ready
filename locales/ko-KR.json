@@ -186,7 +186,13 @@
     "display_short": "디스플레이",
     "display_free": "자유 배치",
     "display_primary": "주 모니터",
-    "display_nth": "모니터 {n}"
+    "display_nth": "모니터 {n}",
+    "section_plugins": "로컬 컴패니언 플러그인",
+    "plugins_open_dir": "플러그인 폴더 열기",
+    "plugins_reload": "다시 스캔",
+    "plugins_hint": "로컬 companions/ 폴더의 신뢰할 수 있는 2D 플러그인만 불러옵니다 (MCP 쓰기 차단)",
+    "plugins_loaded_count": "{count}개 로드됨",
+    "plugins_empty": "플러그인이 없습니다 · companions/ 폴더에 넣어주세요"
   },
   "privacy": {
     "keys_hidden": "🔒 비밀번호 입력 중 · 키 숨김",
@@ -291,6 +297,10 @@
     "interact_menu": "동반 설정",
     "system_menu": "환경 설정",
     "quit": "KuroCat 종료",
-    "feed_treat": "🐟 츄르 간식 주기"
+    "feed_treat": "🐟 츄르 간식 주기",
+    "plugins_menu": "컴패니언 플러그인",
+    "plugins_toggle": "로컬 컴패니언 플러그인 활성화 (신뢰된 코드만)",
+    "plugins_open_dir": "플러그인 폴더 열기 (companions/)",
+    "plugins_reload": "플러그인 다시 스캔"
   }
 }

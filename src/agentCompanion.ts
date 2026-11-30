@@ -1,4 +1,5 @@
 import { catAudio } from './audio';
+import { isHumanoidSkin } from './catSkins';
 
 export type AgentStatusKind = 'working' | 'thinking' | 'waiting' | 'done' | 'error' | 'idle';
 export type AgentActionKind =
@@ -117,7 +118,7 @@ export function computeAgentBubbleAnchor(input: AgentBubbleAnchorInput): AgentBu
   const stageH = Math.max(1, input.stageHeight);
   const topMargin = 6;
   const gapAbovePet = Math.max(4, Math.min(7, Math.round(stageH * 0.014)));
-  const isDafeiyu = input.catBreed === 'dafeiyu';
+  const isDafeiyu = isHumanoidSkin(input.catBreed);
   const layout = input.keyboardLayout;
 
   let headTopFrac: number;

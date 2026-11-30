@@ -186,7 +186,13 @@
     "display_short": "Монитор",
     "display_free": "Свободно",
     "display_primary": "Основной",
-    "display_nth": "Монитор {n}"
+    "display_nth": "Монитор {n}",
+    "section_plugins": "Локальные плагины",
+    "plugins_open_dir": "Открыть папку",
+    "plugins_reload": "Обновить",
+    "plugins_hint": "Загружает доверенные 2D-плагины из companions/ (MCP не может писать скрипты)",
+    "plugins_loaded_count": "Загружено: {count}",
+    "plugins_empty": "Плагины не найдены · добавьте пакеты в companions/"
   },
   "privacy": {
     "keys_hidden": "🔒 Ввод пароля · клавиши скрыты",
@@ -291,6 +297,10 @@
     "interact_menu": "Компаньон",
     "system_menu": "Настройки",
     "quit": "Выйти из KuroCat",
-    "feed_treat": "🐟 Покормить лакомством"
+    "feed_treat": "🐟 Покормить лакомством",
+    "plugins_menu": "Плагины компаньонов",
+    "plugins_toggle": "Включить локальные плагины (только доверенные)",
+    "plugins_open_dir": "Открыть папку плагинов (companions/)",
+    "plugins_reload": "Пересканировать плагины"
   }
 }
