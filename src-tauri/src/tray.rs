@@ -37,6 +37,7 @@ struct TrayCheckHandles {
     live_capture_toggle: CheckMenuItem<Wry>,
     live_hide_pet: CheckMenuItem<Wry>,
     mcp_toggle: CheckMenuItem<Wry>,
+    plugins_toggle: CheckMenuItem<Wry>,
     breed_items: Vec<(String, CheckMenuItem<Wry>)>,
     scale_25: CheckMenuItem<Wry>,
     scale_50: CheckMenuItem<Wry>,
@@ -98,6 +99,16 @@ fn format_tray_breed_label(lang: &str, cat: &CatSkinConfig) -> String {
         } else {
             localized
         }
+    } else if let Some(localized) = cat
+        .plugin
+        .as_ref()
+        .and_then(|p| p.localized_names.as_ref())
+        .and_then(|map| {
+            let eff = crate::i18n::effective_locale(lang);
+            map.get(eff).or_else(|| map.get("en-US"))
+        })
+    {
+        localized.clone()
     } else {
         cat.name.clone()
     };
@@ -227,7 +238,9 @@ pub fn sync_checkmarks(s: &AppSettings) {
         .ok()
         .and_then(|guard| guard.clone());
     if let Some(h) = handles {
-        let _ = h.feed_treat.set_enabled(s.cat_breed != "dafeiyu");
+        let _ = h
+            .feed_treat
+            .set_enabled(!crate::cats::is_companion_skin_id(&s.cat_breed));
         let _ = h.click_through.set_checked(s.click_through_locked);
         let _ = h.key_bubbles.set_checked(s.show_key_bubbles);
         let _ = h.privacy_guard.set_checked(s.privacy_password_guard);
@@ -260,6 +273,7 @@ pub fn sync_checkmarks(s: &AppSettings) {
             .live_hide_pet
             .set_checked(s.live_capture_enabled && s.live_hide_pet);
         let _ = h.mcp_toggle.set_checked(s.mcp_enabled);
+        let _ = h.plugins_toggle.set_checked(s.companion_plugins_enabled);
         for (id, item) in &h.breed_items {
             let _ = item.set_checked(id == &s.cat_breed);
         }
@@ -318,7 +332,7 @@ fn build_tray_menu(
         app,
         "feed_treat",
         t(lang, "tray.feed_treat"),
-        initial.cat_breed != "dafeiyu",
+        !crate::cats::is_companion_skin_id(&initial.cat_breed),
         None::<&str>,
     )?;
     let toggle_show = MenuItem::with_id(app, "toggle_show", t(lang, "tray.toggle_show"), true, None::<&str>)?;
@@ -489,6 +503,34 @@ fn build_tray_menu(
         true,
         initial.mcp_enabled,
         None::<&str>,
+    )?;
+    let plugins_toggle = CheckMenuItem::with_id(
+        app,
+        "plugins_toggle",
+        t(lang, "tray.plugins_toggle"),
+        true,
+        initial.companion_plugins_enabled,
+        None::<&str>,
+    )?;
+    let plugins_open_dir = MenuItem::with_id(
+        app,
+        "plugins_open_dir",
+        t(lang, "tray.plugins_open_dir"),
+        true,
+        None::<&str>,
+    )?;
+    let plugins_reload = MenuItem::with_id(
+        app,
+        "plugins_reload",
+        t(lang, "tray.plugins_reload"),
+        true,
+        None::<&str>,
+    )?;
+    let plugins_menu = Submenu::with_items(
+        app,
+        t(lang, "tray.plugins_menu"),
+        true,
+        &[&plugins_toggle as &dyn IsMenuItem<Wry>, &plugins_open_dir, &plugins_reload],
     )?;
 
     let obs_port = if initial.obs_port == 0 { 27421 } else { initial.obs_port };
@@ -755,6 +797,7 @@ fn build_tray_menu(
             &autostart,
             &autostart_admin,
             &mcp_toggle,
+            &plugins_menu,
             &desktop_shortcut,
             &reset_pos,
         ],
@@ -772,6 +815,7 @@ fn build_tray_menu(
             &sys_sep,
             &autostart,
             &mcp_toggle,
+            &plugins_menu,
             &reset_pos,
         ],
     )?;
@@ -786,6 +830,7 @@ fn build_tray_menu(
             &sys_sep,
             &autostart,
             &mcp_toggle,
+            &plugins_menu,
             &reset_pos,
         ],
     )?;
@@ -858,6 +903,7 @@ fn build_tray_menu(
         live_capture_toggle,
         live_hide_pet,
         mcp_toggle,
+        plugins_toggle,
         breed_items,
         scale_25,
         scale_50,
@@ -1494,6 +1540,28 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     };
                     sync_checkmarks(&updated);
                     let _ = app.emit("kuro-settings", updated);
+                }
+                "plugins_toggle" => {
+                    let (updated, cats) = {
+                        let mut s = state.settings.lock().unwrap();
+                        s.companion_plugins_enabled = !s.companion_plugins_enabled;
+                        crate::plugins::set_plugins_enabled(s.companion_plugins_enabled);
+                        let cats = crate::cats::all_cats();
+                        if !cats.iter().any(|c| c.id == s.cat_breed) {
+                            s.cat_breed = "black".to_string();
+                        }
+                        crate::config::save_settings(&s);
+                        (s.clone(), cats)
+                    };
+                    let _ = app.emit("kuro-cats", cats);
+                    let _ = app.emit("kuro-settings", updated);
+                    refresh_tray_menu(app);
+                }
+                "plugins_open_dir" => {
+                    let _ = crate::open_companion_plugins_dir();
+                }
+                "plugins_reload" => {
+                    crate::reload_and_emit_all(app);
                 }
                 "scale_25" => apply_scale_and_save(app, 0.25),
                 "scale_50" => apply_scale_and_save(app, 0.5),

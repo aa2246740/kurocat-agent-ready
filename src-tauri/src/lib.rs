@@ -16,6 +16,7 @@ mod mac_keycodes;
 mod macos_window;
 mod mcp;
 mod obs;
+mod plugins;
 mod privacy;
 mod tray;
 #[cfg(target_os = "macos")]
@@ -1094,6 +1095,69 @@ fn get_cats() -> Vec<CatSkinConfig> {
 }
 
 #[tauri::command]
+fn get_companion_plugins_info() -> plugins::CompanionPluginsInfo {
+    plugins::plugins_info()
+}
+
+#[tauri::command]
+fn reload_companion_plugins(app: AppHandle) -> plugins::CompanionPluginsInfo {
+    let info = plugins::plugins_info();
+    reload_and_emit_all(&app);
+    info
+}
+
+#[tauri::command]
+fn open_companion_plugins_dir() -> Result<String, String> {
+    let dir = plugins::ensure_plugins_dir()?;
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open directory: {e}"))?;
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open directory: {e}"))?;
+    }
+    #[cfg(all(not(target_os = "macos"), not(windows)))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open directory: {e}"))?;
+    }
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn read_companion_plugin_file(
+    plugin_id: String,
+    rel_path: String,
+) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        match plugins::serve_plugin_file(&plugin_id, &rel_path) {
+            Ok((bytes, _mime)) => Ok(tauri::ipc::Response::new(bytes)),
+            Err(plugins::PluginFileError::Disabled) => {
+                Err("Companion plugins are disabled".to_string())
+            }
+            Err(plugins::PluginFileError::BadRequest) => {
+                Err("Invalid plugin file path".to_string())
+            }
+            Err(plugins::PluginFileError::TooLarge) => {
+                Err("Plugin file exceeds size limit".to_string())
+            }
+            Err(plugins::PluginFileError::NotFound) => Err("Plugin file not found".to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn get_game_active() -> bool {
     game_detect::is_game_active()
 }
@@ -1349,6 +1413,36 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
         if *state.settings.lock().unwrap() != patch {
             handover_stage::cancel(&app);
         }
+        let (
+            prev_autostart,
+            prev_autostart_admin,
+            prev_scale,
+            prev_layout,
+            prev_hide_pet,
+            prev_live_enabled,
+            prev_language,
+            prev_pause_hotkey,
+            prev_always_on_top,
+            prev_yield_on_fullscreen,
+            prev_plugins_enabled,
+        ) = {
+            let s = state.settings.lock().unwrap();
+            (
+                s.autostart,
+                s.autostart_admin,
+                s.scale,
+                s.keyboard_layout.clone(),
+                should_hide_desktop_pet(&s),
+                s.live_capture_enabled,
+                s.language.clone(),
+                s.pause_hotkey.clone(),
+                s.always_on_top,
+                s.yield_on_fullscreen,
+                s.companion_plugins_enabled,
+            )
+        };
+        let plugins_toggled = patch.companion_plugins_enabled != prev_plugins_enabled;
+        plugins::set_plugins_enabled(patch.companion_plugins_enabled);
         patch.scale = patch.scale.clamp(0.20, 1.50);
         patch.opacity = config::normalize_opacity(patch.opacity);
         patch.sound_volume = config::normalize_sound_volume(patch.sound_volume);
@@ -1386,33 +1480,6 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
         patch.language = config::normalize_language(&patch.language);
         patch.pause_hotkey = config::normalize_pause_hotkey(&patch.pause_hotkey);
         patch.treat_flavor = config::normalize_treat_flavor(&patch.treat_flavor);
-
-        let (
-            prev_autostart,
-            prev_autostart_admin,
-            prev_scale,
-            prev_layout,
-            prev_hide_pet,
-            prev_live_enabled,
-            prev_language,
-            prev_pause_hotkey,
-            prev_always_on_top,
-            prev_yield_on_fullscreen,
-        ) = {
-            let s = state.settings.lock().unwrap();
-            (
-                s.autostart,
-                s.autostart_admin,
-                s.scale,
-                s.keyboard_layout.clone(),
-                should_hide_desktop_pet(&s),
-                s.live_capture_enabled,
-                s.language.clone(),
-                s.pause_hotkey.clone(),
-                s.always_on_top,
-                s.yield_on_fullscreen,
-            )
-        };
         patch.autostart_admin = cfg!(windows) && patch.autostart && patch.autostart_admin;
         // Elevated autostart transitions are owned by the async `set_autostart_mode` command so UAC never blocks
         // unrelated setting writes; only apply non-elevated legacy `autostart` toggles inline here.
@@ -1489,10 +1556,13 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
         if live_needs_sync {
             sync_live_capture_window(&app, patch.live_capture_enabled, &patch.keyboard_layout);
         }
+        if plugins_toggled {
+            let _ = app.emit("kuro-cats", all_cats());
+        }
         let _ = app.emit("kuro-settings", patch.clone());
         if patch.language != prev_language {
             tray::refresh_tray_language(&app);
-        } else if patch.pause_hotkey != prev_pause_hotkey {
+        } else if patch.pause_hotkey != prev_pause_hotkey || plugins_toggled {
             tray::refresh_tray_menu(&app);
         } else {
             let patch_for_tray = patch.clone();
@@ -2306,7 +2376,7 @@ pub(crate) fn trigger_treat_feed_internal(app: &AppHandle, flavor: Option<String
     let state = app.state::<AppState>();
     let resolved_flavor = {
         let mut s = state.settings.lock().unwrap();
-        if s.cat_breed == "dafeiyu" {
+        if cats::is_companion_skin_id(&s.cat_breed) {
             state.treat_active.store(false, Ordering::Relaxed);
             return;
         }
@@ -3835,7 +3905,13 @@ pub fn apply_breed_and_save(app: &AppHandle, breed: &str) {
 }
 
 pub fn reload_and_emit_all(app: &AppHandle) {
+    let mut disk_settings = load_settings();
+    plugins::set_plugins_enabled(disk_settings.companion_plugins_enabled);
     let cats = all_cats();
+    if !cats.iter().any(|c| c.id == disk_settings.cat_breed) {
+        disk_settings.cat_breed = "black".to_string();
+        save_settings(&disk_settings);
+    }
     let state = app.state::<AppState>();
 
     let (
@@ -3848,7 +3924,6 @@ pub fn reload_and_emit_all(app: &AppHandle) {
         lang_changed,
     ) = {
         let mut s = state.settings.lock().unwrap();
-        let disk_settings = load_settings();
         let sc = (s.scale - disk_settings.scale).abs() > 0.01
             || s.keyboard_layout != disk_settings.keyboard_layout;
         let tc = s.always_on_top != disk_settings.always_on_top
@@ -3937,14 +4012,17 @@ fn start_storage_watcher(app: AppHandle) {
         let s_path = config_path();
         let mut last_cats_m = file_mtime(&c_path);
         let mut last_settings_m = file_mtime(&s_path);
+        let mut last_plugins_fp = plugins::plugins_watcher_fingerprint();
 
         loop {
             std::thread::sleep(Duration::from_millis(400));
             let cur_c = file_mtime(&c_path);
             let cur_s = file_mtime(&s_path);
-            if cur_c != last_cats_m || cur_s != last_settings_m {
+            let cur_p = plugins::plugins_watcher_fingerprint();
+            if cur_c != last_cats_m || cur_s != last_settings_m || cur_p != last_plugins_fp {
                 last_cats_m = cur_c;
                 last_settings_m = cur_s;
+                last_plugins_fp = cur_p;
                 reload_and_emit_all(&app);
             }
         }
@@ -6215,7 +6293,8 @@ fn start_hit_test_loop(
                             "98" => "98",
                             _ => "65",
                         };
-                        let use_2d = s.render_mode == "2d" || s.cat_breed == "dafeiyu";
+                        let use_2d = s.render_mode == "2d"
+                            || cats::is_companion_skin_id(&s.cat_breed);
                         (
                             s.click_through_locked,
                             layout,
@@ -6358,7 +6437,9 @@ fn start_hit_test_loop(
                     "98" => "98",
                     _ => "65",
                 };
-                let use_2d = is_win7_ulw || s.render_mode == "2d" || s.cat_breed == "dafeiyu";
+                let use_2d = is_win7_ulw
+                    || s.render_mode == "2d"
+                    || cats::is_companion_skin_id(&s.cat_breed);
                 (
                     s.click_through_locked,
                     s.always_on_top,
@@ -7737,6 +7818,59 @@ fn linux_configure_display_env() {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+fn handle_plugin_protocol_request(
+    request: tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    let build_resp = |status: u16, content_type: &str, body: Vec<u8>| {
+        tauri::http::Response::builder()
+            .status(status)
+            .header("Content-Type", content_type)
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Access-Control-Allow-Methods", "GET, OPTIONS")
+            .header("Access-Control-Allow-Headers", "*")
+            .header("Cache-Control", "no-store")
+            .body(body)
+            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+    };
+
+    if request.method() == tauri::http::Method::OPTIONS {
+        return build_resp(204, "text/plain; charset=utf-8", Vec::new());
+    }
+    if request.method() != tauri::http::Method::GET
+        && request.method() != tauri::http::Method::HEAD
+    {
+        return build_resp(405, "text/plain; charset=utf-8", b"Method Not Allowed".to_vec());
+    }
+
+    let path_trimmed = request.uri().path().trim_start_matches('/');
+    let Some((plugin_id, rel_path)) = path_trimmed.split_once('/') else {
+        return build_resp(400, "text/plain; charset=utf-8", b"Invalid plugin URL".to_vec());
+    };
+
+    match plugins::serve_plugin_file(plugin_id, rel_path) {
+        Ok((bytes, mime)) => {
+            let body = if request.method() == tauri::http::Method::HEAD {
+                Vec::new()
+            } else {
+                bytes
+            };
+            build_resp(200, mime, body)
+        }
+        Err(plugins::PluginFileError::Disabled) => {
+            build_resp(403, "text/plain; charset=utf-8", b"Companion plugins are disabled".to_vec())
+        }
+        Err(plugins::PluginFileError::BadRequest) => {
+            build_resp(400, "text/plain; charset=utf-8", b"Invalid plugin asset path".to_vec())
+        }
+        Err(plugins::PluginFileError::TooLarge) => {
+            build_resp(413, "text/plain; charset=utf-8", b"Plugin asset too large".to_vec())
+        }
+        Err(plugins::PluginFileError::NotFound) => {
+            build_resp(404, "text/plain; charset=utf-8", b"Not Found".to_vec())
+        }
+    }
+}
+
 pub fn run() {
     // Emergency CLI escape hatch: launching with `--unlock` clears click-through lock immediately,
     // even if an existing instance is already running (its storage watcher reloads within 400ms).
@@ -7789,6 +7923,10 @@ pub fn run() {
 
     let is_first_run = !config::config_path().exists();
     let mut initial_settings = load_settings();
+    plugins::set_plugins_enabled(initial_settings.companion_plugins_enabled);
+    if !cat_exists(&initial_settings.cat_breed) {
+        initial_settings.cat_breed = "black".to_string();
+    }
     if is_first_run && initial_settings.autostart {
         // Fresh install: enable standard (non-admin, zero-UAC) OS autostart by default and
         // persist settings.json immediately so turning it off later is always remembered.
@@ -7814,6 +7952,9 @@ pub fn run() {
     let paused_for_setup = paused_guard.clone();
 
     let run_result = tauri::Builder::default()
+        .register_uri_scheme_protocol("kuro-plugin", |_ctx, request| {
+            handle_plugin_protocol_request(request)
+        })
         .manage(handover_stage::HandoverStage::default())
         .manage(bubble_headroom::BubbleHeadroom::default())
         .manage(AppState {
@@ -8159,6 +8300,10 @@ pub fn run() {
             get_resolved_locale,
             trim_idle_memory,
             get_cats,
+            get_companion_plugins_info,
+            reload_companion_plugins,
+            open_companion_plugins_dir,
+            read_companion_plugin_file,
             get_game_active,
             get_gpu_eco_active,
             get_tablet_active,

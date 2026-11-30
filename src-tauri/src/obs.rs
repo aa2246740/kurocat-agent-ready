@@ -360,6 +360,67 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, running: &Arc<Atomi
         return;
     }
 
+    if let Some(plugin_tail) = clean_route.strip_prefix("/obs/plugins/") {
+        let Some((plugin_id, rel_path)) = plugin_tail.split_once('/') else {
+            write_response(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain; charset=utf-8",
+                "no-store",
+                b"Invalid plugin path",
+            );
+            return;
+        };
+        match crate::plugins::serve_plugin_file(plugin_id, rel_path) {
+            Ok((bytes, mime)) => {
+                write_response(
+                    &mut stream,
+                    "200 OK",
+                    mime,
+                    "no-store",
+                    if method == "HEAD" { b"" } else { &bytes },
+                );
+            }
+            Err(crate::plugins::PluginFileError::Disabled) => {
+                write_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain; charset=utf-8",
+                    "no-store",
+                    b"Companion plugins are disabled",
+                );
+            }
+            Err(crate::plugins::PluginFileError::BadRequest) => {
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain; charset=utf-8",
+                    "no-store",
+                    b"Invalid plugin asset path",
+                );
+            }
+            Err(crate::plugins::PluginFileError::TooLarge) => {
+                write_response(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    "text/plain; charset=utf-8",
+                    "no-store",
+                    b"Plugin asset too large",
+                );
+            }
+            Err(crate::plugins::PluginFileError::NotFound) => {
+                write_response(
+                    &mut stream,
+                    "404 Not Found",
+                    "text/plain; charset=utf-8",
+                    "no-store",
+                    b"Not Found",
+                );
+            }
+        }
+        return;
+    }
+
     if clean_route == "/obs/events" {
         handle_sse(stream, app, running);
         return;

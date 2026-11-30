@@ -73,7 +73,7 @@ pub fn build_tray_items(s: &AppSettings, paused: bool) -> Vec<TrayItemSpec> {
     items.push(TrayItemSpec::item(
         "feed_treat",
         t(lang, "tray.feed_treat"),
-        s.cat_breed != "dafeiyu",
+        !crate::cats::is_companion_skin_id(&s.cat_breed),
     ));
     items.push(TrayItemSpec::separator());
 

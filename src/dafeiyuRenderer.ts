@@ -2,29 +2,9 @@ import idleUrl from './assets/dafeiyu/notail_idle.webp';
 import blinkUrl from './assets/dafeiyu/notail_blink.webp';
 import shyUrl from './assets/dafeiyu/notail_shy.webp';
 import happyUrl from './assets/dafeiyu/notail_happy2.webp';
+import type { CompanionLayout, CompanionRenderer } from './companionPlugin';
 
-export interface DaFeiYuLayout {
-  logicalW: number;
-  kbCenterX: number;
-  kbCenterY: number;
-  kbWidth: number;
-  kbHeight: number;
-  kbTiltRad: number;
-  mouseBtnX: number;
-  mouseBtnY: number;
-  cursor: { x: number; y: number } | null;
-  mouseNX: number;
-  mouseLeft: boolean;
-  mouseRight: boolean;
-  mouseActiveAt: number;
-  mouseClickAt: number;
-  petEnergy: number;
-  privacyMode: boolean;
-  privacyTypingAt: number;
-  is108: boolean;
-  keyboardLayout?: '65' | '98' | '108' | 'macbook';
-  peekAmount?: number;
-}
+export type DaFeiYuLayout = CompanionLayout;
 
 function resolveBigFishLayoutMetrics(layout: DaFeiYuLayout) {
   const id = layout.keyboardLayout ?? (layout.is108 ? '108' : '65');
@@ -95,7 +75,7 @@ interface FloatingParticle {
  * calm hysteresis-locked typing-speed cheek blush, 3-limb simultaneous mouse+keyboard+tail
  * support, and adorable hands-covering-eyes password privacy mode.
  */
-export class DaFeiYuRenderer {
+export class DaFeiYuRenderer implements CompanionRenderer {
   private sprites: Record<'idle' | 'blink' | 'shy' | 'happy', HTMLImageElement> | null = null;
   private hairBangsCanvas: HTMLCanvasElement | null = null;
   private hairBangsAttempted = false;

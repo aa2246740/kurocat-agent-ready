@@ -186,7 +186,13 @@
     "display_short": "顯示螢幕",
     "display_free": "自由擺放",
     "display_primary": "主顯示器",
-    "display_nth": "顯示器 {n}"
+    "display_nth": "顯示器 {n}",
+    "section_plugins": "本機伴侶外掛",
+    "plugins_open_dir": "開啟外掛資料夾",
+    "plugins_reload": "重新掃描",
+    "plugins_hint": "僅載入本機 companions/ 目錄中信任的 2D 伴侶外掛（MCP 不可寫入腳本）",
+    "plugins_loaded_count": "已載入 {count} 個",
+    "plugins_empty": "未找到外掛 · 請將外掛包放入 companions/ 資料夾"
   },
   "privacy": {
     "keys_hidden": "🔒 密碼輸入中 · 已隱藏按鍵",
@@ -291,6 +297,10 @@
     "interact_menu": "陪伴與互動",
     "system_menu": "偏好與系統",
     "quit": "結束 KuroCat",
-    "feed_treat": "🐟 餵一根貓條"
+    "feed_treat": "🐟 餵一根貓條",
+    "plugins_menu": "本機伴侶外掛",
+    "plugins_toggle": "啟用本機伴侶外掛（僅限信任程式碼）",
+    "plugins_open_dir": "開啟外掛資料夾 (companions/)",
+    "plugins_reload": "重新掃描外掛"
   }
 }

@@ -186,7 +186,13 @@
     "display_short": "Display",
     "display_free": "Free Placement",
     "display_primary": "Primary",
-    "display_nth": "Display {n}"
+    "display_nth": "Display {n}",
+    "section_plugins": "Local Companion Plugins",
+    "plugins_open_dir": "Open Plugins Folder",
+    "plugins_reload": "Rescan",
+    "plugins_hint": "Loads trusted local 2D companion packs from companions/ (MCP cannot write scripts)",
+    "plugins_loaded_count": "{count} loaded",
+    "plugins_empty": "No plugins found · drop packs into companions/"
   },
   "privacy": {
     "keys_hidden": "🔒 Password entry · keys hidden",
@@ -291,6 +297,10 @@
     "interact_menu": "Companion",
     "system_menu": "Preferences",
     "quit": "Quit KuroCat",
-    "feed_treat": "🐟 Feed Cat Treat"
+    "feed_treat": "🐟 Feed Cat Treat",
+    "plugins_menu": "Companion Plugins",
+    "plugins_toggle": "Enable Local Companion Plugins (Trusted Only)",
+    "plugins_open_dir": "Open Plugins Folder (companions/)",
+    "plugins_reload": "Rescan Plugins"
   }
 }
