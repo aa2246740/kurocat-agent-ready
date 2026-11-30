@@ -119,11 +119,17 @@ export async function createCompanion(ctx) {
     renderForeground(ctx2d, dt, now, layout) {
       // Layer 3：绘制在键盘与鼠标前方（手臂、袖子、花边、道具与粒子等）
     },
-    // 可选扩展钩子：
+    // 可选扩展钩子（不实现时自动沿用宿主默认逻辑）：
     // renderEdgePeekHands(ctx2d, edgeX, midY, isLeft, peekP, now) {} // Layer 4：贴边偷看小手
     // getDesiredFrameMs(now) { return 33; }                          // 动态帧率调度
-    // getActiveMoodInfo(privacyMode, petEnergy) { ... }              // 当前状态文案
+    // getActiveMoodInfo(privacyMode, petEnergy) { ... }              // 当前状态文案（tier 为任意数字）
     // triggerSleepDemo() {}                                          // 触发打瞌睡演示
+    // onAction({ kind, durationMs, now }) { return true; }           // 接收全部本体情绪/待机/彩蛋动作（返回 true 接管默认回退）
+    // onInteraction({ kind, zone, energy, now }) { return true; }    // 接收 nose/chin/tail/head/body 分区点击与抚摸
+    // onDragState({ dragging, velX, velY, landed, now }) {}          // 接收窗口拎起/拖拽速度/落地事件
+    // onGamepadState(state) {}                                       // 接收游戏手柄实时输入
+    // onTabletState(state) {}                                        // 接收手绘数位板状态
+    // onTreatState(state) {}                                         // 接收喂食状态
     // dispose() {}                                                   // 卸载清理
   };
 }

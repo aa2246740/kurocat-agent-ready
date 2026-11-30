@@ -1,8 +1,72 @@
 import type { CatSkinConfig } from './catSkins';
+import type { GamepadInputState } from './gamepadTypes';
 import { isWindowsPlatform } from './i18n';
+import type { TreatFlavor, TreatPhase } from './treatTypes';
+
+export type CompanionInteractionZone = 'nose' | 'chin' | 'tail' | 'head' | 'body';
+
+export interface CompanionInteractionEvent {
+  kind: 'tap' | 'pet';
+  zone: CompanionInteractionZone;
+  /** Accumulated stroke energy for `pet` interactions (`0..1.4`). */
+  energy?: number;
+  now: number;
+}
+
+export type CompanionActionKind =
+  | 'curious'
+  | 'cross'
+  | 'sleep'
+  | 'happy'
+  | 'wake'
+  | 'tail_pat'
+  | 'doze'
+  | 'yawn'
+  | 'stretch'
+  | 'groom'
+  | 'knead'
+  | 'scruff'
+  | 'dizzy'
+  | 'boop'
+  | 'chin'
+  | 'tail_poke'
+  | (string & {});
+
+export interface CompanionActionEvent {
+  kind: CompanionActionKind;
+  durationMs?: number;
+  now: number;
+}
+
+export interface CompanionDragEvent {
+  dragging: boolean;
+  velX: number;
+  velY: number;
+  /** True on the release frame right after an active drag ends. */
+  landed?: boolean;
+  now: number;
+}
+
+export interface CompanionTreatState {
+  active: boolean;
+  phase: TreatPhase;
+  amount: number;
+  flavor: TreatFlavor;
+  squeezing: boolean;
+  tipX: number;
+  tipY: number;
+}
+
+export interface CompanionTabletState {
+  active: boolean;
+  drawing: boolean;
+  penX: number;
+  penY: number;
+}
 
 export interface CompanionLayout {
   logicalW: number;
+  logicalH?: number;
   kbCenterX: number;
   kbCenterY: number;
   kbWidth: number;
@@ -27,14 +91,30 @@ export interface CompanionLayout {
   is108: boolean;
   keyboardLayout?: '65' | '98' | '108' | 'macbook';
   peekAmount?: number;
+  peekEdge?: 'none' | 'left' | 'right';
   cursorWX?: number;
   cursorWY?: number;
   cursorActiveAt?: number;
+  // ---- Optional extended host interaction & peripheral snapshots ----
+  dragging?: boolean;
+  dragVelX?: number;
+  scruffAmount?: number;
+  scruffSwing?: number;
+  dizzyAmount?: number;
+  boopAmount?: number;
+  chinScratchEnergy?: number;
+  chinAmount?: number;
+  tailGlanceAmount?: number;
+  headphonesOn?: boolean;
+  tablet?: CompanionTabletState;
+  gamepad?: GamepadInputState;
+  treat?: CompanionTreatState;
 }
 
 export interface CompanionActiveMoodInfo {
   mode: string;
-  tier: 0 | 1 | 2 | 3;
+  /** Mood/expression tier index (unrestricted number: 0, 1, 2, 3, 4, ...). */
+  tier: number;
   expressionId: string | null;
   idleActivity: string;
   label: string;
@@ -81,6 +161,27 @@ export interface CompanionRenderer {
   getDesiredFrameMs?(now?: number): number;
   getActiveMoodInfo?(privacyMode?: boolean, petEnergy?: number): CompanionActiveMoodInfo;
   triggerSleepDemo?(): void;
+  /**
+   * Optional unified entry point for host actions & emotion/idle triggers
+   * (`curious`, `cross`, `sleep`, `happy`, `wake`, `tail_pat`, `doze`, `yawn`,
+   * `stretch`, `groom`, `knead`, `scruff`, `dizzy`, `boop`, `chin`, `tail_poke`,
+   * or custom action names). Return `true` to suppress default host fallbacks.
+   */
+  onAction?(event: CompanionActionEvent): boolean | void;
+  /**
+   * Optional entry point for direct zone interactions (`tap` / `pet` on
+   * `nose` | `chin` | `tail` | `head` | `body`). Return `true` to suppress
+   * default host fallbacks.
+   */
+  onInteraction?(event: CompanionInteractionEvent): boolean | void;
+  /** Optional entry point for window drag / scruff-lift transitions & velocity. */
+  onDragState?(event: CompanionDragEvent): void;
+  /** Optional entry point for live gamepad packets when gamepad mode is active. */
+  onGamepadState?(state: GamepadInputState): void;
+  /** Optional entry point for treat-feeding state snapshots. */
+  onTreatState?(state: CompanionTreatState): void;
+  /** Optional entry point for drawing-tablet state changes. */
+  onTabletState?(state: CompanionTabletState): void;
 }
 
 export interface CompanionPluginContext {
