@@ -3,7 +3,7 @@ import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { DEFAULT_TAIL_KEY_IDS, type KeyboardOrientation, type TailKeyMode } from './tailKeyTypes';
-import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
+import { DEFAULT_BUILTIN_CATS, isCompanionSkinId, type CatSkinConfig } from './catSkins';
 import {
   isNameTagMaterial,
   resolveCatNameTagEntry,
@@ -887,7 +887,7 @@ function syncUI(): void {
     btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
   });
 
-  const isDafeiyu = settings.catBreed === 'dafeiyu';
+  const isDafeiyu = isCompanionSkinId(settings.catBreed);
   const curBreedId = (settings.catBreed || 'black').trim();
   const activeTagEntry: CatNameTagEntry = resolveCatNameTagEntry(
     curBreedId,
@@ -1282,7 +1282,7 @@ async function bootstrap(): Promise<void> {
       const tagMatAttr = target.dataset.tagmat;
       if (isNameTagMaterial(tagMatAttr)) {
         const curId = (settings.catBreed || 'black').trim();
-        if (curId !== 'dafeiyu') {
+        if (!isCompanionSkinId(curId)) {
           const activeCat = catList.find((c) => c.id === curId) ?? catList[0];
           const curEntry = resolveCatNameTagEntry(
             curId,
@@ -1543,7 +1543,7 @@ async function bootstrap(): Promise<void> {
     const flush = () => {
       nameTagDebounceTimer = null;
       const curId = (settings.catBreed || 'black').trim();
-      if (curId === 'dafeiyu') return;
+      if (isCompanionSkinId(curId)) return;
       const activeCat = catList.find((c) => c.id === curId) ?? catList[0];
       const curEntry = resolveCatNameTagEntry(
         curId,
@@ -1630,7 +1630,7 @@ async function bootstrap(): Promise<void> {
         nameTagInputEl.value = '';
       }
       const curId = (settings.catBreed || 'black').trim();
-      if (curId === 'dafeiyu') return;
+      if (isCompanionSkinId(curId)) return;
       const activeCat = catList.find((c) => c.id === curId) ?? catList[0];
       const curEntry = resolveCatNameTagEntry(
         curId,
