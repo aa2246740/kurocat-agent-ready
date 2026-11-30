@@ -1,0 +1,53 @@
+name: Set up Rust unit-test environment
+description: >-
+  Installs the platform build dependencies, Node.js and the Rust toolchain, then
+  builds dist/ so tauri::generate_context! has a frontend to embed. Shared by the
+  src-tauri unit-test jobs on Linux, Windows and macOS.
+
+inputs:
+  cargo-workspace:
+    description: 'Workspace passed to the Rust cache, e.g. "./src-tauri -> target"'
+    required: false
+    default: './src-tauri -> target'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux Tauri dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          libwebkit2gtk-4.1-dev \
+          build-essential \
+          curl \
+          wget \
+          file \
+          libxdo-dev \
+          libssl-dev \
+          libayatana-appindicator3-dev \
+          librsvg2-dev \
+          patchelf
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+
+    - name: Setup Rust stable
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Rust cache
+      uses: swatinem/rust-cache@v2
+      with:
+        workspaces: ${{ inputs.cargo-workspace }}
+
+    - name: Install dependencies
+      shell: bash
+      run: npm ci
+
+    - name: Type-check and build frontend dist/
+      shell: bash
+      run: npm run build

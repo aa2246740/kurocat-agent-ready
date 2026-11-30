@@ -33,12 +33,40 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 jobs:
-  build-windows:
+  test-src-tauri-linux:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.macos_only || inputs.windows_only)) }}
+    uses: ./.github/workflows/test.yml
+    with:
+      suite: src-tauri-linux
+
+  test-src-tauri-windows:
     if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.linux_only || inputs.macos_only)) }}
+    uses: ./.github/workflows/test.yml
+    with:
+      suite: src-tauri-windows
+
+  test-src-tauri-macos:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.linux_only || inputs.windows_only)) }}
+    uses: ./.github/workflows/test.yml
+    with:
+      suite: src-tauri-macos
+
+  test-src-kylin-v10:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.macos_only || inputs.windows_only)) }}
+    uses: ./.github/workflows/test.yml
+    with:
+      suite: src-kylin-v10
+
+  build-windows:
+    needs: test-src-tauri-windows
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.linux_only || inputs.macos_only)) }}
+    permissions:
+      contents: write
+      actions: read
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -230,7 +258,11 @@ jobs:
             KuroCat-*-x64-setup.exe
 
   build-macos:
+    needs: test-src-tauri-macos
     if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.linux_only || inputs.windows_only)) }}
+    permissions:
+      contents: write
+      actions: read
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -312,7 +344,11 @@ jobs:
             KuroCat-*-macos-universal.app.tar.gz
 
   build-linux:
+    needs: test-src-tauri-linux
     if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.macos_only || inputs.windows_only)) }}
+    permissions:
+      contents: write
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -358,9 +394,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Run Linux Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri Linux .deb (KylinOS / Ubuntu / Debian / UOS)
         run: npm run tauri -- build --bundles deb
@@ -426,7 +459,11 @@ jobs:
             KuroCat-*-linux-${{ matrix.arch }}.AppImage
 
   build-linux-kylin-v10:
+    needs: test-src-kylin-v10
     if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.macos_only || inputs.windows_only)) }}
+    permissions:
+      contents: write
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -484,9 +521,6 @@ jobs:
         run: |
           npm ci
           npm run build
-
-      - name: Run Kylin V10 Rust unit tests
-        run: cargo test --manifest-path src-kylin/Cargo.toml
 
       - name: Build Kylin V10 native GTK3 + WebKitGTK-4.0 release binary
         run: cargo build --release --manifest-path src-kylin/Cargo.toml
