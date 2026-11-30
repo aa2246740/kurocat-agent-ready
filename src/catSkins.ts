@@ -390,3 +390,7 @@ export const DEFAULT_BUILTIN_CATS: CatSkinConfig[] = [
     accentSideColor: '#2563eb',
   },
 ];
+
+/** Sprite-based 2D companions (BigFish whale, Cockatiel): no 3D model, collar, headphones or tablet. */
+export const isCompanionSkinId = (id: string | null | undefined): boolean =>
+  id === 'dafeiyu' || id === 'calopsita';

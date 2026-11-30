@@ -22,6 +22,7 @@ import { catAudio, sampleTailYowlMouth } from './audio';
 import { t } from './i18n';
 import { resolveCustomSkin, type CatSkinConfig, type ResolvedSkin } from './catSkins';
 import { DaFeiYuRenderer, type DaFeiYuLayout } from './dafeiyuRenderer';
+import { CalopsitaRenderer } from './calopsitaRenderer';
 import { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
 import type { PetInteractionEvent, PetTapZone } from './petInteraction';
 import { TREAT_FLAVORS, type TreatFlavor, type TreatPhase, type TreatStatusSnapshot } from './treatTypes';
@@ -334,7 +335,10 @@ export class KuroCatEngine {
   private renderScale = 1.0;
   private chromaKeyBg: string | null = null;
   private embedded = false;
-  private dafeiyu = new DaFeiYuRenderer();
+  private bigFish = new DaFeiYuRenderer();
+  private calopsita: CalopsitaRenderer | null = null;
+  /** Active 2D companion of the 'dafeiyu' family (whale or cockatiel). */
+  private dafeiyu: DaFeiYuRenderer = this.bigFish;
   private readonly nameTag2d = new CatNameTag2D();
   private catTail = {
     heldVks: new Set<number>(),
@@ -1679,7 +1683,7 @@ export class KuroCatEngine {
     breedId: string,
     skin?: CatSkinConfig | null,
   ): { breed: CatBreed; customSkin: ResolvedSkin | null; species: 'cat' | 'other' } {
-    if (breedId === 'dafeiyu') {
+    if (breedId === 'dafeiyu' || breedId === 'calopsita') {
       return { breed: 'dafeiyu', customSkin: null, species: 'other' };
     }
     if ((breedId === 'black' || breedId === 'ragdoll') && (!skin || skin.builtin)) {
@@ -1693,8 +1697,16 @@ export class KuroCatEngine {
   }
 
   public setCatAppearance(breedId: string, skin?: CatSkinConfig | null): void {
-    if (breedId !== 'dafeiyu' && this.catBreed === 'dafeiyu') {
+    const companion = breedId === 'dafeiyu' || breedId === 'calopsita';
+    if (!companion && this.catBreed === 'dafeiyu') {
       this.dafeiyu.releaseSprites();
+    }
+    if (companion) {
+      const next = breedId === 'calopsita' ? (this.calopsita ??= new CalopsitaRenderer()) : this.bigFish;
+      if (next !== this.dafeiyu) {
+        this.dafeiyu.releaseSprites();
+        this.dafeiyu = next;
+      }
     }
     const resolved = this.resolveAppearance(breedId, skin);
     this.catBreed = resolved.breed;
@@ -1890,6 +1902,8 @@ export class KuroCatEngine {
       kbTiltRad: this.kbTiltRad,
       mouseBtnX: this.pad.enabled && !this.tabletActive ? padPoint.x : mx + localBtnX * c - localBtnY * s,
       mouseBtnY: this.pad.enabled && !this.tabletActive ? padPoint.y : my + localBtnX * s + localBtnY * c,
+      mouseCX: mx,
+      mouseCY: my + this.deskHopY * 1.35,
       cursor: cursorPt,
       mouseNX: this.lastMouseNX,
       mouseLeft: this.mouseVisible ? this.mouseLeftDown : false,
