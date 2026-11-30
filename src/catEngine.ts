@@ -957,7 +957,10 @@ export class KuroCatEngine {
         uniformScale,
       };
     }
-    const cssW = Math.max(1, window.innerWidth);
+    // The ratio must come from the stage the canvas fills, not from the native window: while an
+    // AI status-bubble apron is open the window is wider than `.pet-stage`, and `window.innerWidth`
+    // scaled the whole pet (and keyboard) down to `stageWidth / windowWidth` until the bubble hid.
+    const cssW = this.stageCssWidth();
     const dpr = cw / cssW;
     const fitScale = Math.min(cw / this.logicalW, ch / this.logicalH);
     const uniformScale = Math.min(fitScale, this.renderScale * dpr);
@@ -2220,13 +2223,8 @@ export class KuroCatEngine {
 
   public resize(): void {
     const dpr = Math.min(2, Math.max(window.devicePixelRatio || 1, 1));
+    const cssW = this.stageCssWidth();
     const parent = this.canvas.parentElement;
-    const cssW = Math.max(
-      1,
-      this.embedded
-        ? (this.canvas.clientWidth || 420)
-        : (parent?.clientWidth || this.canvas.clientWidth || window.innerWidth),
-    );
     const cssH = Math.max(
       1,
       this.embedded
@@ -2240,6 +2238,21 @@ export class KuroCatEngine {
       this.canvas.height = nextH;
     }
     this.wakeAction();
+  }
+
+  /**
+   * CSS-px width of the on-screen stage `#pet-canvas` fills. This is the *stage*, not the native
+   * window: while AI status-bubble aprons are open, the window is wider than `.pet-stage`, so
+   * `resize()` and `getViewportTransform()` must both read the same value.
+   */
+  private stageCssWidth(): number {
+    const parent = this.canvas.parentElement;
+    return Math.max(
+      1,
+      this.embedded
+        ? (this.canvas.clientWidth || 420)
+        : (parent?.clientWidth || this.canvas.clientWidth || window.innerWidth),
+    );
   }
 
   public start(): void {
