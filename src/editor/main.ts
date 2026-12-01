@@ -25,7 +25,7 @@ import {
   sanitizeLayoutText,
   type CustomLayoutV1,
 } from '../customLayout';
-import { applyDomTranslations, setActiveLocale } from '../i18n';
+import { applyDomTranslations, setActiveLocaleAsync } from '../i18n';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const board = document.getElementById('board') as unknown as SVGSVGElement;
@@ -1045,7 +1045,7 @@ async function boot(): Promise<void> {
   } catch {
     // Editor also opens in a plain browser during layout work.
   }
-  setActiveLocale(language);
+  await setActiveLocaleAsync(language);
   applyDomTranslations();
 
   try {
