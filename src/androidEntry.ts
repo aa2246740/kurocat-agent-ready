@@ -214,7 +214,7 @@ function syncEngine3DState(prevSkinForHandover?: typeof currentSkin): void {
   }
   engine3d.setCollar(currentSkin.id === 'dafeiyu' ? 'none' : currentCollar);
   engine3d.setNameTag(buildCurrentNameTagConfig());
-  engine3d.setKeyboardConfig(lastLayout ?? '65', lastOrient ?? 'cat', false);
+  engine3d.setKeyboardConfig(lastLayout ?? '65', lastOrient ?? 'cat');
   engine3d.showKeyBubbles = currentShowBubbles;
   engine3d.setPrivacyMode(currentPrivacyMode);
   engine3d.setHeadphones(currentHeadphones && currentSkin.id !== 'dafeiyu');

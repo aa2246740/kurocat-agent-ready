@@ -13,6 +13,7 @@ import {
 } from './agentCompanion';
 import { applyPetInteraction, type PetInteractionEvent } from './petInteraction';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
+import { activeKeyboardSkin, type KeyboardSkinLibrary } from './keyboardSkin';
 import {
   buildNameTagConfigForCat,
   isNameTagMaterial,
@@ -22,6 +23,7 @@ import {
   type NameTagMaterial,
 } from './catNameTag';
 import {
+  getKeyboardLayout,
   isKeyboardLayoutId,
   resolveLayoutKey,
   type KeyboardLayoutId,
@@ -55,7 +57,7 @@ interface ObsAppSettings {
   laoWuHandover?: boolean;
   keyboardLayout?: KeyboardLayoutId;
   trackpadEnabled?: boolean;
-  whiteKeyboard?: boolean;
+  keyboardSkins?: KeyboardSkinLibrary;
   keyboardOrientation?: KeyboardOrientation;
   tailKeyMode?: TailKeyMode;
   tailKeyIds?: string[];
@@ -428,7 +430,11 @@ function syncObs3D(
     if (!currentSettings.trackpadEnabled) lastPadPoints = [];
     engine3d.setTrackpad(currentSettings.trackpadEnabled === true);
     engine3d.onTrackpad(lastPadPoints);
-    engine3d.setKeyboardConfig(layout, orient, currentSettings.whiteKeyboard === true);
+    const skin = activeKeyboardSkin(
+      currentSettings.keyboardSkins,
+      getKeyboardLayout(overrideLayout ?? currentSettings.keyboardLayout ?? '65').baseId,
+    );
+    engine3d.setKeyboardConfig(layout, orient, skin, skin.whiteKeyboard);
     engine3d.setTailKeyConfig(tailMode, tailIds);
     engine3d.setRenderScale(overrideScale ?? 1.0);
     engine3d.setPrivacyMode(privacyActive);
@@ -539,7 +545,11 @@ function applyState(): void {
   if (!currentSettings.trackpadEnabled) lastPadPoints = [];
   engine.setTrackpad(currentSettings.trackpadEnabled === true);
   engine.onTrackpad(lastPadPoints);
-  engine.setKeyboardConfig(layout, orient, currentSettings.whiteKeyboard === true);
+  const skin = activeKeyboardSkin(
+    currentSettings.keyboardSkins,
+    getKeyboardLayout(overrideLayout ?? currentSettings.keyboardLayout ?? '65').baseId,
+  );
+  engine.setKeyboardConfig(layout, orient, skin, skin.whiteKeyboard);
   engine.setTailKeyConfig(tailMode, tailIds);
   engine.setRenderScale(overrideScale ?? 1.0);
   engine.setGameActive(gameActive || gpuEcoActive);

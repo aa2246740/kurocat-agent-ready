@@ -1833,7 +1833,34 @@ fn tool_definitions() -> Value {
                     "scale": { "type": "number", "minimum": 0.2, "maximum": 1.5 },
                     "opacity": { "type": "number", "minimum": 0.2, "maximum": 1.0, "description": "Desktop pet overall opacity from 0.2 (20%) to 1.0 (100%, default)." },
                     "keyboardLayout": { "type": "string", "description": "\"65\", \"98\", \"108\", \"macbook\", or an existing custom layout id (u_xxxxxxxx)." },
-                    "whiteKeyboard": { "type": "boolean", "description": "Use silver-white keycap finish when keyboardLayout is 'macbook'." },
+                    "whiteKeyboard": { "type": "boolean", "description": "Silver finish for the target layout's active skin: when true, its 'auto' preset uses the white MacBook finish. Explicit macbook presets ignore it." },
+                    "keyboardSkin": {
+                        "type": "object",
+                        "description": "Patches the active saved skin of the target layout (keyboardLayout when supplied, otherwise the current layout). Each layout keeps its own named skins; preset 'auto' follows the layout (MacBook black/white honours whiteKeyboard).",
+                        "properties": {
+                            "preset": { "type": "string", "enum": ["auto", "mechanical", "macbookBlack", "macbookWhite", "custom"] },
+                            "custom": {
+                                "type": "object",
+                                "properties": {
+                                    "keycap": { "type": "string", "description": "#rrggbb" },
+                                    "modifier": { "type": "string", "description": "#rrggbb" },
+                                    "accent": { "type": "string", "description": "#rrggbb" },
+                                    "legend": { "type": "string", "description": "#rrggbb" },
+                                    "plate": { "type": "string", "description": "#rrggbb" },
+                                    "shell": { "type": "string", "description": "#rrggbb" },
+                                    "bezel": { "type": ["string", "null"], "description": "#rrggbb, or null to derive from shell" }
+                                }
+                            },
+                            "casePreset": { "type": "string", "enum": ["follow", "graphite", "silver", "midnight", "sakura", "custom"] },
+                            "whiteKeyboard": { "type": "boolean", "description": "Silver finish used by the skin's 'auto' preset on MacBook layouts." },
+                            "keyOverrides": {
+                                "type": ["object", "null"],
+                                "description": "Per-key top colours keyed by KeySpec id. null clears all; a null value clears one key.",
+                                "additionalProperties": { "type": ["string", "null"] }
+                            },
+                            "keycapHeight": { "type": "number", "minimum": 0.6, "maximum": 1.6, "description": "Keycap height multiplier (default 1)." }
+                        }
+                    },
                     "trackpadEnabled": { "type": "boolean", "description": "Show macOS Magic Trackpad visualization instead of mouse." },
                     "keyboardOrientation": { "type": "string", "enum": ["cat", "viewer"] },
                     "tailKeyMode": { "type": "string", "enum": ["smart", "custom", "edge", "off"] },
@@ -1923,6 +1950,53 @@ fn err_text(msg: &str) -> Value {
         "content": [{ "type": "text", "text": msg }],
         "isError": true
     })
+}
+
+/// Applies an MCP skin/finish write to the target layout's active skin through
+/// the same checked op as the desktop and Kylin IPC commands.
+fn apply_mcp_skin_update(
+    live: &mut crate::config::AppSettings,
+    target_layout: &str,
+    layout_requested: bool,
+    skin_patch: Option<&serde_json::Value>,
+    white_patch: Option<bool>,
+) -> Result<(), String> {
+    let touches_skin = skin_patch.is_some() || white_patch.is_some();
+    // Explicit layout selections and skin writes need a live custom layout;
+    // unrelated setting updates stay independent of the stored current layout.
+    if (layout_requested || touches_skin)
+        && crate::config::is_custom_keyboard_layout_id(target_layout)
+        && !crate::layouts::layout_exists(target_layout)
+    {
+        return Err("Keyboard layout no longer exists".to_string());
+    }
+    let explicit_preset = skin_patch.and_then(|raw| raw.get("preset")).is_some();
+    let active_id = live
+        .keyboard_skins
+        .active_skin_id(target_layout)
+        .unwrap_or_else(|| "default".to_string());
+    if let Some(raw_skin) = skin_patch {
+        let op = crate::config::KeyboardSkinOp::Patch {
+            skin_id: active_id.clone(),
+            patch: raw_skin.clone(),
+        };
+        crate::config::apply_keyboard_skin_op(&mut live.keyboard_skins, target_layout, &op)?;
+    }
+    // The finish belongs to the active skin; an explicit preset in the same
+    // request wins over the legacy switch.
+    if let Some(white) = white_patch {
+        let mut patch = serde_json::Map::new();
+        patch.insert("whiteKeyboard".to_string(), json!(white));
+        if !explicit_preset {
+            patch.insert("preset".to_string(), json!("auto"));
+        }
+        let op = crate::config::KeyboardSkinOp::Patch {
+            skin_id: active_id,
+            patch: serde_json::Value::Object(patch),
+        };
+        crate::config::apply_keyboard_skin_op(&mut live.keyboard_skins, target_layout, &op)?;
+    }
+    Ok(())
 }
 
 fn execute_tool(
@@ -2031,6 +2105,7 @@ fn execute_tool(
                     id, ids
                 ));
             }
+            let _io = crate::config::settings_io_lock();
             let mut s = load_settings();
             s.cat_breed = id.clone();
             save_settings(&s);
@@ -2065,7 +2140,27 @@ fn execute_tool(
                 Err(e) => err_text(&format!("Failed to delete cat: {}", e)),
             }
         }
-        "get_settings" => ok_text(serde_json::to_value(load_settings()).unwrap_or(json!({}))),
+        "get_settings" => {
+            let settings = load_settings();
+            let mut value = serde_json::to_value(&settings).unwrap_or(json!({}));
+            if let Some(object) = value.as_object_mut() {
+                // Convenience mirror of the active skin; the source of truth is
+                // `keyboardSkins[layout].skins[]`.
+                let layout = if crate::config::is_custom_keyboard_layout_id(
+                    &settings.keyboard_layout,
+                ) && !crate::layouts::layout_exists(&settings.keyboard_layout)
+                {
+                    "65"
+                } else {
+                    settings.keyboard_layout.as_str()
+                };
+                let active = settings.keyboard_skins.active_skin(layout);
+                if let Ok(skin) = serde_json::to_value(active) {
+                    object.insert("keyboardSkin".to_string(), skin);
+                }
+            }
+            ok_text(value)
+        }
         "update_settings" => {
             let mut s = load_settings();
             if let Some(breed) = args.get("catBreed").and_then(|v| v.as_str()) {
@@ -2122,9 +2217,6 @@ fn execute_tool(
                     Ok(normalized) => s.keyboard_layout = normalized,
                     Err(error) => return err_text(&error),
                 }
-            }
-            if let Some(b) = args.get("whiteKeyboard").and_then(|v| v.as_bool()) {
-                s.white_keyboard = b;
             }
             if let Some(b) = args.get("trackpadEnabled").and_then(|v| v.as_bool()) {
                 s.trackpad_enabled = b;
@@ -2219,11 +2311,37 @@ fn execute_tool(
                     s.autostart = b;
                 }
             }
-            match crate::config::try_save_settings(&s) {
-                Ok(()) => {
-                    on_change();
-                    ok_text(serde_json::to_value(&s).unwrap_or(json!({})))
+            // Skin/finish reads and writes share the editor's settings I/O lock
+            // so an unrelated MCP update cannot roll back a newer palette. The
+            // guard is released before `on_change`, which re-enters settings I/O.
+            let save_result = {
+                let _io = crate::config::settings_io_lock();
+                let mut live = load_settings();
+                let layout_requested = args.get("keyboardLayout").is_some();
+                if !layout_requested {
+                    s.keyboard_layout = live.keyboard_layout.clone();
                 }
+                let target_layout = s.keyboard_layout.clone();
+                if let Err(error) = apply_mcp_skin_update(
+                    &mut live,
+                    &target_layout,
+                    layout_requested,
+                    args.get("keyboardSkin"),
+                    args.get("whiteKeyboard").and_then(|v| v.as_bool()),
+                ) {
+                    return err_text(&error);
+                }
+                s.keyboard_skins = live.keyboard_skins;
+                let result = crate::config::try_save_settings(&s);
+                if result.is_ok() {
+                    // Update live state while the I/O lock is still held so no
+                    // writer can observe the new file with stale memory.
+                    on_change();
+                }
+                result
+            };
+            match save_result {
+                Ok(()) => ok_text(serde_json::to_value(&s).unwrap_or(json!({}))),
                 Err(error) => err_text(&format!("failed to save settings: {error}")),
             }
         }
@@ -3003,6 +3121,41 @@ mod tests {
             .filter_map(|v| v.as_str())
             .collect();
         assert_eq!(chroma_enum, vec!["blue", "green", "magenta"]);
+    }
+
+    #[test]
+    fn mcp_skin_update_routes_through_the_checked_op() {
+        let mut live = crate::config::AppSettings::default();
+        apply_mcp_skin_update(
+            &mut live,
+            "65",
+            false,
+            Some(&json!({"preset": "custom"})),
+            Some(true),
+        )
+        .unwrap();
+        let skin = live.keyboard_skins.active_skin("65");
+        assert_eq!(skin.preset, "custom");
+        assert!(skin.white_keyboard);
+    }
+
+    #[test]
+    fn mcp_unrelated_update_ignores_a_missing_custom_layout() {
+        let missing = "u_ffffffff";
+        let mut live = crate::config::AppSettings::default();
+        live.keyboard_layout = missing.to_string();
+        // Volume/scale-style updates carry no skin and no layout request.
+        apply_mcp_skin_update(&mut live, missing, false, None, None).unwrap();
+        // Skin writes and explicit layout selections require a live layout.
+        assert!(apply_mcp_skin_update(
+            &mut live,
+            missing,
+            false,
+            Some(&json!({"preset": "custom"})),
+            None,
+        )
+        .is_err());
+        assert!(apply_mcp_skin_update(&mut live, missing, true, None, None).is_err());
     }
 
     #[test]

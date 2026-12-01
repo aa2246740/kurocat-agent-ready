@@ -21,11 +21,11 @@ pub fn set_custom_layouts_enabled(enabled: bool) {
     CUSTOM_LAYOUTS_ENABLED.store(enabled, Ordering::Relaxed);
 }
 
-fn custom_layouts_enabled() -> bool {
+pub fn custom_layouts_enabled() -> bool {
     CUSTOM_LAYOUTS_ENABLED.load(Ordering::Relaxed)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct KeySpecJson {
     pub id: String,
@@ -57,7 +57,7 @@ impl KeySpecJson {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomLayout {
     #[serde(default = "default_schema")]
@@ -86,7 +86,7 @@ impl Default for CustomLayout {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LayoutsFile {
     pub schema: u32,
@@ -435,11 +435,40 @@ pub fn upsert_layout(
     Ok(file)
 }
 
-pub fn delete_layout(
+/// Strict read of the custom layout ids, or `None` when the file is unreadable
+/// (so callers never prune saved skins because of a transient read failure).
+pub fn layout_ids_if_readable() -> Option<Vec<String>> {
+    match read_layouts_file() {
+        Ok(Some(file)) => Some(file.layouts.into_iter().map(|layout| layout.id).collect()),
+        // A missing or unreadable file is not proof that the layout is gone.
+        _ => None,
+    }
+}
+
+/// Restores `previous` only when the current file is still exactly `expected`,
+/// under the same lock. Preserves revision numbers and ordering.
+pub fn restore_snapshot_if_unchanged(
+    expected: &LayoutsFile,
+    previous: LayoutsFile,
+) -> Result<bool, String> {
+    let _guard = LAYOUTS_WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let current = read_layouts_file()?
+        .ok_or_else(|| "keyboard layouts file is missing".to_string())?;
+    if &current != expected {
+        return Ok(false);
+    }
+    try_save_layouts(&previous)
+        .map_err(|error| format!("failed to save keyboard layouts: {error}"))?;
+    Ok(true)
+}
+
+/// Deletes a layout and returns both the pre-delete snapshot and the new file
+/// from one locked read/write, so callers can roll back without a second read.
+pub fn delete_layout_with_snapshot(
     id: &str,
     expected_revision: Option<u64>,
     expected_hash: Option<String>,
-) -> Result<LayoutsFile, String> {
+) -> Result<(LayoutsFile, LayoutsFile), String> {
     let _guard = LAYOUTS_WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let mut file = load_layouts_for_write()?;
     let Some(index) = file.layouts.iter().position(|layout| layout.id == id) else {
@@ -455,9 +484,10 @@ pub fn delete_layout(
             return Err("layout was changed elsewhere; reload before deleting".to_string());
         }
     }
+    let previous = file.clone();
     file.layouts.remove(index);
     try_save_layouts(&file).map_err(|error| format!("failed to save keyboard layouts: {error}"))?;
-    Ok(file)
+    Ok((previous, file))
 }
 
 pub fn layout_exists(id: &str) -> bool {

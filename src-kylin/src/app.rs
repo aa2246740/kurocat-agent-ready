@@ -76,6 +76,7 @@ struct AdminStatus {
 struct PetRuntimeStatus {
     visible: bool,
     paused_guard: bool,
+    renderer_3d: bool,
 }
 
 pub struct AppState {
@@ -94,6 +95,7 @@ pub struct AppState {
     pub paused_guard: Arc<AtomicBool>,
     pub peek_edge: Arc<Mutex<String>>,
     pub peek_preview_edge: Arc<Mutex<String>>,
+    pub pet_renderer_3d: Arc<AtomicBool>,
     pub bridge: Arc<BridgeServer>,
     pub win_mgr: Arc<GtkWindowManager>,
     pub icon_path: String,
@@ -118,9 +120,11 @@ pub fn is_pet_visible(app: &AppHandle) -> bool {
 }
 
 fn current_pet_runtime_status(app: &AppHandle) -> PetRuntimeStatus {
+    let state = app.state::<AppState>();
     PetRuntimeStatus {
         visible: is_pet_visible(app),
-        paused_guard: app.state::<AppState>().paused_guard.load(Ordering::SeqCst),
+        paused_guard: state.paused_guard.load(Ordering::SeqCst),
+        renderer_3d: state.pet_renderer_3d.load(Ordering::SeqCst),
     }
 }
 
@@ -707,6 +711,8 @@ pub fn trigger_treat_feed_internal(app: &AppHandle, flavor: Option<String>) {
 }
 
 pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
+    let _io = config::settings_io_lock();
+    let committed = load_settings();
     let state = app.state::<AppState>();
     if *state.settings.lock().unwrap() != patch {
         handover_stage::cancel(app);
@@ -807,6 +813,9 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
             patch.x = s.x;
             patch.y = s.y;
         }
+        // Skin/finish are owned by the dedicated skin command; committed disk
+        // values survive an MCP save that already landed.
+        patch.keyboard_skins = committed.keyboard_skins.clone();
         *s = patch.clone();
         save_settings(&s);
     }
@@ -1252,12 +1261,15 @@ pub fn quit_app(app: &AppHandle) {
 
 fn reload_and_emit_all(app: &AppHandle) {
     let cats = all_cats();
-    let disk_settings = load_settings();
-    {
-        let state = app.state::<AppState>();
+    let state = app.state::<AppState>();
+    let disk_settings = {
+        // Read and install under one state lock so a skin save cannot commit
+        // between the disk read and the state assignment.
         let mut s = state.settings.lock().unwrap();
-        *s = disk_settings.clone();
-    }
+        let disk = load_settings();
+        *s = disk.clone();
+        disk
+    };
     tray::sync_tray_from_app(app);
     let _ = app.emit("kuro-cats", cats);
     let _ = app.emit("kuro-settings", disk_settings);
@@ -1647,6 +1659,13 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
             let status = current_pet_runtime_status(app);
             IpcReply::Json(serde_json::to_string(&status).unwrap_or_else(|_| "{}".into()))
         }
+        "report_pet_renderer" => {
+            let is_3d = args.get("is3d").and_then(|v| v.as_bool()).unwrap_or(false);
+            if state.pet_renderer_3d.swap(is_3d, Ordering::SeqCst) != is_3d {
+                let _ = app.emit("kuro-renderer-mode", is_3d);
+            }
+            json_ok(Value::Null)
+        }
         "set_pet_visible_from_menu" => {
             let visible = args
                 .get("visible")
@@ -1716,6 +1735,44 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 }
                 Err(e) => IpcReply::Error(format!("Invalid settings payload: {}", e)),
             }
+        }
+        "set_keyboard_skin" => {
+            let layout_id = args
+                .get("layoutId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let op: config::KeyboardSkinOp =
+                match serde_json::from_value(args.get("op").cloned().unwrap_or(Value::Null)) {
+                    Ok(op) => op,
+                    Err(error) => return IpcReply::Error(format!("Invalid skin operation: {error}")),
+                };
+            let _io = config::settings_io_lock();
+            let updated = {
+                let mut s = state.settings.lock().unwrap();
+                let mut candidate = load_settings();
+                if config::is_custom_keyboard_layout_id(&layout_id)
+                    && !layouts::layout_exists(&layout_id)
+                {
+                    return IpcReply::Error("Keyboard layout no longer exists".to_string());
+                }
+                if let Err(error) =
+                    config::apply_keyboard_skin_op(&mut candidate.keyboard_skins, &layout_id, &op)
+                {
+                    return IpcReply::Error(error);
+                }
+                candidate.keyboard_skins =
+                    config::normalize_keyboard_skins(candidate.keyboard_skins);
+                if let Err(error) = try_save_settings(&candidate) {
+                    return IpcReply::Error(format!("保存键盘外皮失败: {error}"));
+                }
+                s.keyboard_skins = candidate.keyboard_skins;
+                s.clone()
+            };
+            tray::sync_tray_from_app(app);
+            let _ = app.emit("kuro-settings", updated.clone());
+            IpcReply::Json(serde_json::to_string(&updated).unwrap_or_else(|_| "{}".into()))
         }
         "set_autostart_mode" => {
             let autostart = args
@@ -1872,21 +1929,18 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 .get("keyIds")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
-            let mut updated = {
-                let s = state.settings.lock().unwrap();
+            let _io = config::settings_io_lock();
+            let updated = {
+                let mut s = state.settings.lock().unwrap();
+                let mut candidate = s.clone();
+                candidate.tail_key_mode = "custom".to_string();
+                candidate.tail_key_ids = normalize_tail_key_ids(&key_ids);
+                if let Err(error) = try_save_settings(&candidate) {
+                    return IpcReply::Error(format!("保存自定义尾巴按键失败: {error}"));
+                }
+                *s = candidate;
                 s.clone()
             };
-            updated.tail_key_mode = "custom".to_string();
-            updated.tail_key_ids = normalize_tail_key_ids(&key_ids);
-            if let Err(error) = try_save_settings(&updated) {
-                return IpcReply::Error(format!("保存自定义尾巴按键失败: {error}"));
-            }
-            {
-                let mut s = state.settings.lock().unwrap();
-                s.tail_key_mode = updated.tail_key_mode.clone();
-                s.tail_key_ids = updated.tail_key_ids.clone();
-                updated = s.clone();
-            }
             tray::sync_tray_from_app(app);
             let _ = app.emit("kuro-settings", updated.clone());
             IpcReply::Json(serde_json::to_string(&updated).unwrap_or_else(|_| "{}".into()))
@@ -2110,6 +2164,7 @@ pub fn run_kylin_app() -> Result<(), String> {
         paused_guard: paused_arc.clone(),
         peek_edge: Arc::new(Mutex::new("none".to_string())),
         peek_preview_edge: Arc::new(Mutex::new("none".to_string())),
+        pet_renderer_3d: Arc::new(AtomicBool::new(false)),
         bridge: bridge.clone(),
         win_mgr: win_mgr.clone(),
         icon_path: icon_path.clone(),

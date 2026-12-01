@@ -921,6 +921,7 @@ pub struct AppState {
     pub peek_edge: Arc<Mutex<String>>,
     pub peek_preview_edge: Arc<Mutex<String>>,
     pub active_layout: Arc<Mutex<layouts::LayoutMetrics>>,
+    pub pet_renderer_3d: Arc<AtomicBool>,
 }
 
 /// Shared Chromium / WebView2 lean runtime flags.
@@ -1371,6 +1372,8 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
 #[tauri::command]
 async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _io = config::settings_io_lock();
+        let committed = load_settings();
         let state = app.state::<AppState>();
         if *state.settings.lock().unwrap() != patch {
             handover_stage::cancel(&app);
@@ -1487,7 +1490,7 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
         {
             set_pet_always_on_top_with_yield(&app, patch.always_on_top, patch.yield_on_fullscreen);
         }
-        let to_save = {
+        {
             let mut s = state.settings.lock().unwrap();
             #[cfg(target_os = "macos")]
             {
@@ -1506,10 +1509,14 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
                     patch.y = s.y;
                 }
             }
+            // Skin/finish are owned by `set_keyboard_skin`; take the committed
+            // values so an MCP save that already hit disk is never rolled back.
+            patch.keyboard_skins = committed.keyboard_skins.clone();
             *s = patch.clone();
-            s.clone()
-        };
-        save_settings(&to_save);
+            // Write inside the lock so a concurrent skin save cannot slip
+            // between the snapshot and the disk commit.
+            save_settings(&s);
+        }
         if size_changed {
             let _ = resize_to_committed_settings(&app, &state);
         }
@@ -1580,6 +1587,47 @@ pub(crate) fn apply_autostart_and_sync(
             Err(err.message)
         }
     }
+}
+
+/// Atomic skin write: unlike a full settings snapshot this can never roll back
+/// a layout/orientation change made from the tray or MCP while the editor saves.
+#[tauri::command]
+async fn set_keyboard_skin(
+    app: AppHandle,
+    layout_id: String,
+    op: config::KeyboardSkinOp,
+) -> Result<AppSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<AppSettings, String> {
+        let _io = config::settings_io_lock();
+        let state = app.state::<AppState>();
+        let updated = {
+            let mut s = state.settings.lock().unwrap();
+            // Start from committed settings so this write can only change the
+            // requested layout's skin library and never roll back another
+            // source (layout, orientation, MCP) that already hit disk.
+            let mut candidate = load_settings();
+            let layout_id = layout_id.trim();
+            if config::is_custom_keyboard_layout_id(layout_id)
+                && !layouts::layout_exists(layout_id)
+            {
+                return Err("Keyboard layout no longer exists".to_string());
+            }
+            config::apply_keyboard_skin_op(&mut candidate.keyboard_skins, layout_id, &op)?;
+            candidate.keyboard_skins =
+                config::normalize_keyboard_skins(candidate.keyboard_skins);
+            try_save_settings(&candidate)
+                .map_err(|error| format!("保存键盘外皮失败: {error}"))?;
+            // Only the edited fields reach live state; the watcher applies any
+            // other disk changes through the normal reconciliation path.
+            s.keyboard_skins = candidate.keyboard_skins;
+            s.clone()
+        };
+        tray::sync_checkmarks(&updated);
+        let _ = app.emit("kuro-settings", updated.clone());
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2206,6 +2254,8 @@ fn close_context_menu_inner(app: &AppHandle) {
 struct PetRuntimeStatus {
     visible: bool,
     paused_guard: bool,
+    /// The pet window's active renderer (false = 2D, including DaFeiYu, Win7 and WebGL fallbacks).
+    renderer_3d: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -2226,15 +2276,28 @@ pub struct DisplaySelectorState {
 }
 
 fn current_pet_runtime_status(app: &AppHandle) -> PetRuntimeStatus {
+    let state = app.state::<AppState>();
     PetRuntimeStatus {
         visible: is_pet_visible(app),
-        paused_guard: app.state::<AppState>().paused_guard.load(Ordering::SeqCst),
+        paused_guard: state.paused_guard.load(Ordering::SeqCst),
+        renderer_3d: state.pet_renderer_3d.load(Ordering::SeqCst),
     }
 }
 
 #[tauri::command]
 fn get_pet_runtime_status(app: AppHandle) -> PetRuntimeStatus {
     current_pet_runtime_status(&app)
+}
+
+/// Called by the pet window whenever it switches its active renderer, so the
+/// settings menu can resolve keycap colours from the palette actually on screen.
+#[tauri::command]
+fn report_pet_renderer(app: AppHandle, is_3d: bool) {
+    let state = app.state::<AppState>();
+    if state.pet_renderer_3d.swap(is_3d, Ordering::SeqCst) == is_3d {
+        return;
+    }
+    let _ = app.emit("kuro-renderer-mode", is_3d);
 }
 
 #[tauri::command]
@@ -2487,21 +2550,20 @@ async fn save_tail_picker_selection(
     key_ids: Vec<String>,
 ) -> Result<AppSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _io = config::settings_io_lock();
         let state = app.state::<AppState>();
-        let mut updated = {
-            let settings = state.settings.lock().unwrap();
+        let updated = {
+            // Hold the state lock across candidate/save/assign so a native
+            // layout write cannot land between the snapshot and the commit.
+            let mut settings = state.settings.lock().unwrap();
+            let mut candidate = settings.clone();
+            candidate.tail_key_mode = "custom".to_string();
+            candidate.tail_key_ids = normalize_tail_key_ids(&key_ids);
+            try_save_settings(&candidate)
+                .map_err(|error| format!("保存自定义尾巴按键失败: {error}"))?;
+            *settings = candidate;
             settings.clone()
         };
-        updated.tail_key_mode = "custom".to_string();
-        updated.tail_key_ids = normalize_tail_key_ids(&key_ids);
-        try_save_settings(&updated)
-            .map_err(|error| format!("保存自定义尾巴按键失败: {error}"))?;
-        {
-            let mut settings = state.settings.lock().unwrap();
-            settings.tail_key_mode = updated.tail_key_mode.clone();
-            settings.tail_key_ids = updated.tail_key_ids.clone();
-            updated = settings.clone();
-        }
         let _ = app.emit("kuro-settings", updated.clone());
         Ok(updated)
     })
@@ -4068,6 +4130,7 @@ async fn save_custom_keyboard_layout(
     expected_hash: Option<String>,
 ) -> Result<layouts::LayoutsFile, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _io = config::settings_io_lock();
         let state = app.state::<AppState>();
         let parsed: layouts::CustomLayout =
             serde_json::from_value(layout).map_err(|error| format!("invalid layout: {error}"))?;
@@ -4097,27 +4160,86 @@ async fn delete_keyboard_layout(
     expected_hash: Option<String>,
 ) -> Result<layouts::LayoutsFile, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _io = config::settings_io_lock();
         let state = app.state::<AppState>();
         let id = id.trim().to_ascii_lowercase();
-        let file = layouts::delete_layout(&id, expected_revision, expected_hash)?;
+        let (previous_layouts, file) =
+            layouts::delete_layout_with_snapshot(&id, expected_revision, expected_hash)?;
         emit_keyboard_layouts(&app, &file);
-        let was_active = {
+        let (was_active, skins_changed, save_error, previous_settings) = {
             let mut settings = state.settings.lock().unwrap();
-            if settings.keyboard_layout == id {
+            let previous_settings = settings.clone();
+            let was_active = settings.keyboard_layout == id;
+            if was_active {
                 settings.keyboard_layout = "65".to_string();
-                save_settings(&settings);
                 *state.active_layout.lock().unwrap() = layouts::metrics_for_id("65");
-                true
-            } else {
-                false
             }
+            let skins_changed = settings.keyboard_skins.remove_layout(&id);
+            let save_error = if was_active || skins_changed {
+                try_save_settings(&settings).err()
+            } else {
+                None
+            };
+            (was_active, skins_changed, save_error, previous_settings)
         };
-        if was_active {
+        if let Some(error) = save_error {
+            // Restore only while the layout file still reflects the deletion;
+            // the read/compare/write runs under the layouts lock so an edit
+            // between the check and the restore cannot be overwritten.
+            let rolled_back =
+                layouts::restore_snapshot_if_unchanged(&file, previous_layouts)
+                    .unwrap_or(false);
+            if rolled_back {
+                emit_keyboard_layouts(&app, &layouts::load_layouts());
+                let restored = {
+                    let mut settings = state.settings.lock().unwrap();
+                    if was_active {
+                        settings.keyboard_layout = previous_settings.keyboard_layout.clone();
+                    }
+                    if let Some(store) = previous_settings.keyboard_skins.0.get(&id) {
+                        settings.keyboard_skins.0.insert(id.clone(), store.clone());
+                    }
+                    settings.clone()
+                };
+                *state.active_layout.lock().unwrap() =
+                    layouts::metrics_for_id(&restored.keyboard_layout);
+                tray::sync_checkmarks(&restored);
+                let _ = app.emit("kuro-settings", restored);
+                return Err(format!(
+                    "layout deletion rolled back after settings save failure: {error}"
+                ));
+            }
+            // The deletion stands. Keep the cleaned memory and retry the
+            // settings write so a transient failure heals now.
+            let persisted = {
+                let settings = state.settings.lock().unwrap();
+                try_save_settings(&settings).is_ok()
+            };
+            if persisted {
+                // Fall through to the normal success path below.
+            } else {
+                if was_active {
+                    let updated = resize_to_committed_settings(&app, &state);
+                    if updated.live_capture_enabled {
+                        sync_live_capture_window(&app, true, &updated.keyboard_layout);
+                    }
+                    tray::sync_checkmarks(&updated);
+                    let _ = app.emit("kuro-settings", updated);
+                } else {
+                    let updated = state.settings.lock().unwrap().clone();
+                    let _ = app.emit("kuro-settings", updated);
+                }
+                return Err(format!("layout deleted, but settings save failed: {error}"));
+            }
+        }        if was_active {
             let updated = resize_to_committed_settings(&app, &state);
             if updated.live_capture_enabled {
                 sync_live_capture_window(&app, true, &updated.keyboard_layout);
             }
             tray::sync_checkmarks(&updated);
+            let _ = app.emit("kuro-settings", updated);
+        } else if skins_changed {
+            let updated = state.settings.lock().unwrap().clone();
             let _ = app.emit("kuro-settings", updated);
         }
         Ok(file)
@@ -4129,6 +4251,7 @@ async fn delete_keyboard_layout(
 #[tauri::command]
 async fn set_keyboard_layout(app: AppHandle, id: String) -> Result<AppSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _io = config::settings_io_lock();
         let state = app.state::<AppState>();
         let normalized = layouts::resolve_requested_layout_id(&id)?;
         emit_keyboard_layouts(&app, &layouts::load_layouts());
@@ -8036,6 +8159,7 @@ pub fn run() {
             peek_edge: Arc::new(Mutex::new("none".to_string())),
             peek_preview_edge: Arc::new(Mutex::new("none".to_string())),
             active_layout: active_layout_arc,
+            pet_renderer_3d: Arc::new(AtomicBool::new(false)),
         })
         .setup(move |app| {
             handover_stage::init_main_thread();
@@ -8382,10 +8506,12 @@ pub fn run() {
             trigger_pet_emotion,
             get_app_version,
             update_settings,
+            set_keyboard_skin,
             set_autostart_mode,
             open_context_menu,
             close_context_menu,
             get_pet_runtime_status,
+            report_pet_renderer,
             set_pet_visible_from_menu,
             toggle_pause_guard_from_menu,
             get_display_selector_state,

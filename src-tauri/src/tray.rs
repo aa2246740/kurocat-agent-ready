@@ -1,16 +1,125 @@
 use crate::cats::{all_cats, CatSkinConfig};
-use crate::config::AppSettings;
+use crate::config::{AppSettings, KeyboardSkinLibrary};
 use crate::i18n::{platform_click_through_key, t, tf};
 use crate::{
     apply_breed_and_save, apply_keyboard_layout_and_save, apply_keyboard_orientation_and_save,
     apply_scale_and_save, apply_tail_key_mode_and_save, is_pet_visible, reset_window_position,
     set_pet_always_on_top, set_pet_visible, shutdown_pet_windows, AppState,
 };
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Listener, Manager, Wry};
+
+/// Finish shown by the tray shortcut. `None` means the active skin is not a
+/// MacBook black/white finish, so neither shortcut gets a checkmark.
+fn effective_finish(s: &AppSettings) -> Option<bool> {
+    let layout = if crate::config::is_custom_keyboard_layout_id(&s.keyboard_layout)
+        && !crate::layouts::layout_exists(&s.keyboard_layout)
+    {
+        "65"
+    } else {
+        s.keyboard_layout.as_str()
+    };
+    let skin = s.keyboard_skins.active_skin(layout);
+    match skin.preset.as_str() {
+        "macbookWhite" => Some(true),
+        "macbookBlack" => Some(false),
+        "auto" if layout == "macbook" => Some(skin.white_keyboard),
+        _ => None,
+    }
+}
+
+/// Applies a finish click to the layout/skin captured at click time. A missing
+/// library (fresh layout) materializes its default entry first.
+fn apply_finish(
+    library: &mut KeyboardSkinLibrary,
+    layout_id: &str,
+    skin_id: &str,
+    white: bool,
+) -> Result<(), String> {
+    let skin_id = if skin_id.is_empty() { "default" } else { skin_id };
+    let preset = library
+        .0
+        .get(layout_id)
+        .and_then(|store| store.skins.iter().find(|entry| entry.id == skin_id))
+        .map(|entry| entry.skin.preset.clone())
+        .unwrap_or_else(|| "auto".to_string());
+    let mut patch = serde_json::Map::new();
+    patch.insert("whiteKeyboard".to_string(), serde_json::json!(white));
+    if preset != "auto" {
+        patch.insert(
+            "preset".to_string(),
+            serde_json::json!(if white { "macbookWhite" } else { "macbookBlack" }),
+        );
+    }
+    crate::config::apply_keyboard_skin_op(
+        library,
+        layout_id,
+        &crate::config::KeyboardSkinOp::Patch {
+            skin_id: skin_id.to_string(),
+            patch: serde_json::Value::Object(patch),
+        },
+    )
+}
+
+/// One ordered worker for finish/trackpad tray writes, so rapid clicks commit
+/// in the order the user made them and never block the tray event loop.
+static FINISH_TX: LazyLock<
+    std::sync::mpsc::Sender<(AppHandle, String, String, String)>,
+> = LazyLock::new(|| {
+    let (tx, rx) = std::sync::mpsc::channel::<(AppHandle, String, String, String)>();
+    std::thread::Builder::new()
+        .name("kuro-tray-finish".to_string())
+        .spawn(move || {
+            while let Ok((worker_app, action, layout_id, skin_id)) = rx.recv() {
+                let updated = {
+                    let _io = crate::config::settings_io_lock();
+                    let state = worker_app.state::<AppState>();
+                    let mut s = state.settings.lock().unwrap();
+                    match action.as_str() {
+                        "finish_black" | "finish_white" => {
+                            let white = action == "finish_white";
+                            // The click captured its layout/skin: a later switch
+                            // must not retarget the finish to another skin.
+                            if crate::config::is_builtin_keyboard_layout_id(&layout_id)
+                                || crate::layouts::layout_exists(&layout_id)
+                            {
+                                let _ = apply_finish(
+                                    &mut s.keyboard_skins,
+                                    &layout_id,
+                                    &skin_id,
+                                    white,
+                                );
+                            }
+                        }
+                        _ => s.trackpad_enabled = action == "device_pad",
+                    }
+                    crate::config::save_settings(&s);
+                    s.clone()
+                };
+                sync_checkmarks(&updated);
+                let _ = worker_app.emit("kuro-settings", updated);
+            }
+        })
+        .ok();
+    tx
+});
+
+fn enqueue_finish_action(app: AppHandle, action: String) {
+    let (layout_id, skin_id) = {
+        let state = app.state::<AppState>();
+        let settings = state.settings.lock().unwrap();
+        let layout_id = settings.keyboard_layout.clone();
+        let skin_id = settings
+            .keyboard_skins
+            .active_skin_id(&layout_id)
+            .unwrap_or_else(|| "default".to_string());
+        (layout_id, skin_id)
+    };
+    let _ = FINISH_TX.send((app, action, layout_id, skin_id));
+}
 
 #[derive(Clone)]
 struct TrayCheckHandles {
@@ -273,8 +382,9 @@ pub fn sync_checkmarks(s: &AppSettings) {
         let _ = h.kb_98.set_checked(s.keyboard_layout == "98");
         let _ = h.kb_108.set_checked(s.keyboard_layout == "108");
         let _ = h.kb_macbook.set_checked(s.keyboard_layout == "macbook");
-        let _ = h.finish_black.set_checked(!s.white_keyboard);
-        let _ = h.finish_white.set_checked(s.white_keyboard);
+        let finish = effective_finish(s);
+        let _ = h.finish_black.set_checked(finish == Some(false));
+        let _ = h.finish_white.set_checked(finish == Some(true));
         #[cfg(target_os = "macos")]
         {
             let _ = h.device_mouse.set_checked(!s.trackpad_enabled);
@@ -565,8 +675,9 @@ fn build_tray_menu(
     let kb_98 = CheckMenuItem::with_id(app, "kb_98", t(lang, "tray.kb_98"), true, initial.keyboard_layout == "98", None::<&str>)?;
     let kb_108 = CheckMenuItem::with_id(app, "kb_108", t(lang, "tray.kb_108"), true, initial.keyboard_layout == "108", None::<&str>)?;
     let kb_macbook = CheckMenuItem::with_id(app, "kb_macbook", t(lang, "tray.kb_macbook"), true, initial.keyboard_layout == "macbook", None::<&str>)?;
-    let finish_black = CheckMenuItem::with_id(app, "finish_black", t(lang, "menu.kb_black"), true, !initial.white_keyboard, None::<&str>)?;
-    let finish_white = CheckMenuItem::with_id(app, "finish_white", t(lang, "menu.kb_white"), true, initial.white_keyboard, None::<&str>)?;
+    let initial_finish = effective_finish(initial);
+    let finish_black = CheckMenuItem::with_id(app, "finish_black", t(lang, "menu.kb_black"), true, initial_finish == Some(false), None::<&str>)?;
+    let finish_white = CheckMenuItem::with_id(app, "finish_white", t(lang, "menu.kb_white"), true, initial_finish == Some(true), None::<&str>)?;
     let finish_menu = Submenu::with_items(app, t(lang, "menu.kb_finish"), true, &[&finish_black, &finish_white])?;
     let kb_sep = PredefinedMenuItem::separator(app)?;
     let kb_cat = CheckMenuItem::with_id(app, "kb_cat", t(lang, "tray.kb_cat"), true, initial.keyboard_orientation != "viewer", None::<&str>)?;
@@ -1506,18 +1617,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                 "kb_108" => apply_keyboard_layout_and_save(app, "108"),
                 "kb_macbook" => apply_keyboard_layout_and_save(app, "macbook"),
                 id @ ("finish_black" | "finish_white" | "device_mouse" | "device_pad") => {
-                    let state = app.state::<AppState>();
-                    let updated = {
-                        let mut s = state.settings.lock().unwrap();
-                        match id {
-                            "finish_black" | "finish_white" => s.white_keyboard = id == "finish_white",
-                            _ => s.trackpad_enabled = id == "device_pad",
-                        }
-                        crate::config::save_settings(&s);
-                        s.clone()
-                    };
-                    sync_checkmarks(&updated);
-                    let _ = app.emit("kuro-settings", updated);
+                    enqueue_finish_action(app.clone(), id.to_string());
                 }
                 "kb_cat" => apply_keyboard_orientation_and_save(app, "cat"),
                 "kb_viewer" => apply_keyboard_orientation_and_save(app, "viewer"),
@@ -1626,4 +1726,74 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         .build(app)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finish_materializes_the_default_and_targets_the_captured_skin() {
+        let mut library = KeyboardSkinLibrary::default();
+        apply_finish(&mut library, "macbook", "", true).unwrap();
+        let store = &library.0["macbook"];
+        assert_eq!(store.active_id, "default");
+        assert!(store.skins[0].skin.white_keyboard);
+        assert_eq!(store.skins[0].skin.preset, "auto");
+
+        crate::config::apply_keyboard_skin_op(
+            &mut library,
+            "macbook",
+            &crate::config::KeyboardSkinOp::Patch {
+                skin_id: "default".to_string(),
+                patch: serde_json::json!({"preset": "custom"}),
+            },
+        )
+        .unwrap();
+        apply_finish(&mut library, "macbook", "default", false).unwrap();
+        assert!(!library.0["macbook"].skins[0].skin.white_keyboard);
+        assert_eq!(library.0["macbook"].skins[0].skin.preset, "macbookBlack");
+    }
+
+    #[test]
+    fn finish_keeps_the_captured_skin_after_the_active_skin_changes() {
+        let mut library = KeyboardSkinLibrary::default();
+        crate::config::apply_keyboard_skin_op(
+            &mut library,
+            "macbook",
+            &crate::config::KeyboardSkinOp::Patch {
+                skin_id: "default".to_string(),
+                patch: serde_json::json!({"preset": "custom"}),
+            },
+        )
+        .unwrap();
+        crate::config::apply_keyboard_skin_op(
+            &mut library,
+            "macbook",
+            &crate::config::KeyboardSkinOp::Create {
+                name: "Night".to_string(),
+                source_skin_id: Some("default".to_string()),
+            },
+        )
+        .unwrap();
+        let night_id = library.0["macbook"].active_id.clone();
+        assert_ne!(night_id, "default");
+
+        apply_finish(&mut library, "macbook", "default", false).unwrap();
+        let store = &library.0["macbook"];
+        let default_entry = store
+            .skins
+            .iter()
+            .find(|entry| entry.id == "default")
+            .unwrap();
+        let night = store
+            .skins
+            .iter()
+            .find(|entry| entry.id == night_id)
+            .unwrap();
+        assert!(!default_entry.skin.white_keyboard);
+        assert_eq!(default_entry.skin.preset, "macbookBlack");
+        assert_eq!(night.skin.preset, "custom");
+        assert_eq!(store.active_id, night_id);
+    }
 }

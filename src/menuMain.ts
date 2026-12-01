@@ -13,9 +13,48 @@ import {
   type NameTagMaterial,
 } from './catNameTag';
 import type { TreatFlavor } from './treatTypes';
-import { getRegisteredCustomLayouts, type KeyboardLayoutId } from './keyboardLayout';
+import {
+  DEFAULT_KEYBOARD_SKIN_CUSTOM,
+  activeKeyboardSkin,
+  activeKeyboardSkinEntry,
+  hexToHsv,
+  hsvToHex,
+  isHexColor,
+  contrastInk,
+  isKeyboardCasePreset,
+  isKeyboardSkinPreset,
+  layoutKeyboardSkins,
+  normalizeKeyboardSkin,
+  normalizeKeyboardSkinName,
+  resolveKeyPaint,
+  resolveKeyboardTheme,
+  shadeHex,
+  whiteKeyboardForPreset,
+  withKeyboardSkinPatch,
+  withKeyboardSkinSelection,
+  MAX_KEYBOARD_SKINS_PER_LAYOUT,
+  type KeyboardSkinLibrary,
+  type KeyboardSkinOp,
+  type KeyboardSkinPatch,
+  type KeyboardSkinSettings,
+} from './keyboardSkin';
+import {
+  replayPendingSettings,
+  mergeConfirmedGeneric,
+  mergeConfirmedSkin,
+  shouldAcceptRecovery,
+  shouldAdoptFullReply,
+  settleFailedSkinOp,
+  type PendingSkinPatch,
+} from './settingsQueue';
+import {
+  getKeyboardLayout,
+  getRegisteredCustomLayouts,
+  isPresetLayoutId,
+  type KeyboardLayoutId,
+} from './keyboardLayout';
 import { renderLayoutSelect } from './layoutOptions';
-import { applyLayoutsFile } from './layoutStore';
+import { applyLayoutsFile, findCustomLayout } from './layoutStore';
 import {
   applyDomTranslations,
   isMacPlatform,
@@ -52,7 +91,7 @@ interface AppSettings {
   mcpPort: number;
   keyboardLayout: KeyboardLayoutId;
   trackpadEnabled?: boolean;
-  whiteKeyboard?: boolean;
+  keyboardSkins?: KeyboardSkinLibrary;
   keyboardOrientation: KeyboardOrientation;
   privacyPasswordGuard: boolean;
   tailKeyMode: TailKeyMode;
@@ -104,6 +143,7 @@ interface AdminStatus {
 interface PetRuntimeStatus {
   visible: boolean;
   pausedGuard: boolean;
+  renderer3d?: boolean;
 }
 
 interface DisplayOption {
@@ -197,7 +237,7 @@ let settings: AppSettings = {
   mcpPort: 27420,
   keyboardLayout: isMacPlatform() ? 'macbook' : '65',
   trackpadEnabled: false,
-  whiteKeyboard: false,
+  keyboardSkins: {},
   keyboardOrientation: 'cat',
   privacyPasswordGuard: true,
   tailKeyMode: 'smart',
@@ -234,9 +274,15 @@ let breedCollapsed = loadBreedCollapsed();
 let interactCollapsed: Record<InteractSectionId, boolean> = loadInteractCollapsed();
 let shouldScrollActiveBreed = true;
 let settingsPatchSeq = 0;
+let settingsPatchChain: Promise<void> = Promise.resolve();
+let pendingSettingsPatches: Array<Partial<AppSettings>> = [];
+let pendingSkinPatches: PendingSkinPatch[] = [];
+let confirmedSettings: AppSettings | null = null;
+let confirmedEpoch = 0;
 let padUnavailable = false;
 let adminStatus: AdminStatus = { supported: false, elevated: false, macInputDiag: false };
 let petRuntimeStatus: PetRuntimeStatus = { visible: true, pausedGuard: false };
+let rendererEpoch = 0;
 let displaySelectorState: DisplaySelectorState = {
   supported: false,
   selectedId: null,
@@ -692,6 +738,603 @@ function syncDisplaySelectorUI(): void {
   syncDisplaySelectTooltip();
 }
 
+const KEYBOARD_SKIN_PARTS = [
+  'keycap',
+  'modifier',
+  'accent',
+  'legend',
+  'plate',
+  'shell',
+] as const;
+type SkinChannel = (typeof KEYBOARD_SKIN_PARTS)[number];
+const KEYBOARD_CASE_PARTS = ['body', 'bezel', 'plate'] as const;
+type CasePart = (typeof KEYBOARD_CASE_PARTS)[number];
+type SkinEditMode = 'skin' | 'case' | 'key';
+let skinEditMode: SkinEditMode = 'skin';
+let skinEditPart: SkinChannel = 'keycap';
+let caseEditPart: CasePart = 'body';
+let selectedKeyId: string | null = null;
+let skinTuningTarget: string | null = null;
+let skinTuningColor: string | null = null;
+let skinOpBusy = false;
+let skinNameMode: 'create' | 'copy' | 'rename' | null = null;
+let skinDeleteArmed = false;
+let skinDeleteTimer: number | null = null;
+let profileUiKey = '';
+
+/** False when settings point at a custom layout that no longer exists. */
+function currentSkinLayoutAvailable(): boolean {
+  const id = settings.keyboardLayout;
+  return isPresetLayoutId(id) || findCustomLayout(id) !== null;
+}
+
+function currentKeyboardSkin(): KeyboardSkinSettings {
+  const layoutId = getKeyboardLayout(settings.keyboardLayout).baseId;
+  return activeKeyboardSkin(settings.keyboardSkins, layoutId);
+}
+
+function currentSkinTheme(skin: KeyboardSkinSettings) {
+  return resolveKeyboardTheme(
+    skin,
+    skin.whiteKeyboard,
+    getKeyboardLayout(settings.keyboardLayout),
+  );
+}
+
+/** Palette lookups follow the pet window's reported active renderer (2D for DaFeiYu/Win7/WebGL). */
+function effective3D(): boolean {
+  if (settings.renderMode === '2d' || settings.catBreed === 'dafeiyu') return false;
+  return petRuntimeStatus.renderer3d === true;
+}
+
+function caseCustomColor(skin: KeyboardSkinSettings, part: CasePart): string {
+  if (part === 'body') return skin.custom.shell;
+  if (part === 'plate') return skin.custom.plate;
+  return skin.custom.bezel ?? shadeHex(skin.custom.shell, 0.14);
+}
+
+function activeEditColor(skin: KeyboardSkinSettings): string | null {
+  if (skinEditMode === 'skin') {
+    return skin.preset === 'custom' ? skin.custom[skinEditPart] : null;
+  }
+  if (skinEditMode === 'case') {
+    return skin.casePreset === 'custom' ? caseCustomColor(skin, caseEditPart) : null;
+  }
+  if (!selectedKeyId) return null;
+  const override = skin.keyOverrides[selectedKeyId];
+  if (override) return override;
+  const layout = getKeyboardLayout(settings.keyboardLayout);
+  const spec = layout.keys.find((key) => key.id === selectedKeyId);
+  if (!spec) return null;
+  return resolveKeyPaint(
+    currentSkinTheme(skin),
+    spec,
+    layout.keycaps === 'macbook',
+    effective3D(),
+  ).top;
+}
+
+function activeSwatch(): HTMLElement | null {
+  if (skinEditMode === 'skin') {
+    return document.querySelector<HTMLElement>(
+      `[data-skinpart="${skinEditPart}"] .kb-skin-swatch`,
+    );
+  }
+  if (skinEditMode === 'case') {
+    return document.querySelector<HTMLElement>(
+      `[data-casepart="${caseEditPart}"] .kb-skin-swatch`,
+    );
+  }
+  return null;
+}
+
+let pickerHsv = { h: 0, s: 0, v: 100 };
+
+interface SkinEditTarget {
+  layoutId: string;
+  skinId: string;
+  mode: SkinEditMode;
+  part: SkinChannel;
+  casePart: CasePart;
+  keyId: string | null;
+}
+
+function captureEditTarget(): SkinEditTarget {
+  const layoutId = getKeyboardLayout(settings.keyboardLayout).baseId;
+  return {
+    layoutId,
+    skinId: activeKeyboardSkinEntry(settings.keyboardSkins, layoutId).id,
+    mode: skinEditMode,
+    part: skinEditPart,
+    casePart: caseEditPart,
+    keyId: selectedKeyId,
+  };
+}
+
+function targetKey(target: SkinEditTarget): string {
+  const prefix = `${target.layoutId}:${target.skinId}`;
+  if (target.mode === 'skin') return `${prefix}:skin:${target.part}`;
+  if (target.mode === 'case') return `${prefix}:case:${target.casePart}`;
+  return `${prefix}:key:${target.keyId}`;
+}
+
+function targetPatch(target: SkinEditTarget, hex: string): KeyboardSkinPatch {
+  if (target.mode === 'skin') return { custom: { [target.part]: hex } };
+  if (target.mode === 'case') {
+    if (target.casePart === 'body') return { custom: { shell: hex } };
+    if (target.casePart === 'bezel') return { custom: { bezel: hex } };
+    return { custom: { plate: hex } };
+  }
+  return target.keyId ? { keyOverrides: { [target.keyId]: hex } } : {};
+}
+
+function renderSkinPicker(hsv: { h: number; s: number; v: number }, exactHex?: string): void {
+  const sv = document.getElementById('kb-skin-sv');
+  const cursor = document.getElementById('kb-skin-sv-cursor');
+  const hueEl = document.getElementById('kb-skin-hue') as HTMLInputElement | null;
+  const preview = document.getElementById('kb-skin-color-preview');
+  const hexEl = document.getElementById('kb-skin-hex') as HTMLInputElement | null;
+  const hex = exactHex ?? hsvToHex(hsv.h, hsv.s, hsv.v);
+  sv?.style.setProperty('--kb-skin-hue-color', hsvToHex(hsv.h, 100, 100));
+  if (cursor) {
+    cursor.style.left = `${hsv.s}%`;
+    cursor.style.top = `${100 - hsv.v}%`;
+  }
+  if (hueEl) hueEl.value = String(hsv.h);
+  if (preview) preview.style.background = hex;
+  if (hexEl && document.activeElement !== hexEl) hexEl.value = hex;
+  const swatch = activeSwatch();
+  if (swatch) swatch.style.background = hex;
+}
+
+function syncSkinPicker(skin: KeyboardSkinSettings): void {
+  const tuning = document.getElementById('kb-skin-tuning');
+  const stored = activeEditColor(skin);
+  const target = stored ? targetKey(captureEditTarget()) : null;
+  if (!stored || !target) {
+    tuning?.classList.add('hidden');
+    skinTuningTarget = null;
+    skinTuningColor = null;
+    return;
+  }
+  tuning?.classList.remove('hidden');
+  if (skinTuningTarget === target && skinTuningColor === stored) return;
+  skinTuningTarget = target;
+  skinTuningColor = stored;
+  pickerHsv = hexToHsv(stored);
+  renderSkinPicker(pickerHsv, stored);
+}
+
+let keyPreviewLayout = '';
+
+function updateKeyPreviewState(skin: KeyboardSkinSettings): void {
+  const root = document.getElementById('kb-key-preview');
+  if (!root) return;
+  const layout = getKeyboardLayout(settings.keyboardLayout);
+  const macbook = layout.keycaps === 'macbook';
+  const threeD = effective3D();
+  const theme = currentSkinTheme(skin);
+  const specs = new Map(layout.keys.map((key) => [key.id, key]));
+  for (const button of root.querySelectorAll<HTMLButtonElement>('[data-preview-key]')) {
+    const id = button.dataset.previewKey;
+    if (!id) continue;
+    const override = skin.keyOverrides[id];
+    const selected = selectedKeyId === id;
+    const spec = specs.get(id);
+    // The selected key must still show its colour: selection is an outline, not a fill.
+    const base = spec ? resolveKeyPaint(theme, spec, macbook, threeD).top : null;
+    const shown = override ?? (selected ? base : null);
+    button.classList.toggle('overridden', Boolean(override));
+    button.classList.toggle('selected', selected);
+    if (shown) {
+      button.style.background = shown;
+      button.style.color = contrastInk(shown);
+    } else {
+      button.style.background = '';
+      button.style.color = '';
+    }
+  }
+}
+
+function renderKeyPreview(skin: KeyboardSkinSettings): void {
+  const layout = getKeyboardLayout(settings.keyboardLayout);
+  if (selectedKeyId && !layout.keys.some((key) => key.id === selectedKeyId)) {
+    selectedKeyId = null;
+  }
+  const root = document.getElementById('kb-key-preview');
+  if (root && keyPreviewLayout !== layout.id) {
+    keyPreviewLayout = layout.id;
+    root.replaceChildren();
+    root.style.aspectRatio = `${layout.totalUnits} / ${layout.totalRows}`;
+    for (const key of layout.keys) {
+      const rowY = key.rowY ?? key.row;
+      const rowSpan = key.rowSpan ?? 1;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'kb-key-btn';
+      button.style.left = `calc(${(key.uStart / layout.totalUnits) * 100}% + 1px)`;
+      button.style.top = `calc(${(rowY / layout.totalRows) * 100}% + 1px)`;
+      button.style.width = `calc(${(key.uWidth / layout.totalUnits) * 100}% - 2px)`;
+      button.style.height = `calc(${(rowSpan / layout.totalRows) * 100}% - 2px)`;
+      button.dataset.previewKey = key.id;
+      button.textContent = key.id === 'space' ? '␣' : key.label || key.id;
+      button.title = key.id;
+      button.setAttribute('aria-label', key.id);
+      button.addEventListener('click', () => {
+        selectedKeyId = key.id;
+        skinEditMode = 'key';
+        syncKeyboardSkinUI();
+      });
+      root.appendChild(button);
+    }
+  }
+  updateKeyPreviewState(skin);
+}
+
+function skinDisplayName(name: string): string {
+  return name || t('menu.kb_skin_default');
+}
+
+function setSkinNameForm(mode: 'create' | 'copy' | 'rename' | null): void {
+  skinNameMode = mode;
+  const row = document.getElementById('kb-skin-name-row');
+  const input = document.getElementById('kb-skin-name-input') as HTMLInputElement | null;
+  const label = document.getElementById('kb-skin-name-label');
+  if (!row) return;
+  row.classList.toggle('hidden', mode === null);
+  if (mode === null || !input) return;
+  const layoutId = settings.keyboardLayout;
+  const store = layoutKeyboardSkins(settings.keyboardSkins, layoutId);
+  const active = activeKeyboardSkinEntry(settings.keyboardSkins, layoutId);
+  input.value =
+    mode === 'rename'
+      ? active.name
+      : t('menu.kb_skin_numbered', { n: store.skins.length + 1 });
+  if (label) {
+    label.textContent = t(
+      mode === 'rename'
+        ? 'menu.kb_skin_rename'
+        : mode === 'copy'
+          ? 'menu.kb_skin_copy'
+          : 'menu.kb_skin_new',
+    );
+  }
+  input.focus();
+  input.select();
+}
+
+function disarmSkinDelete(): void {
+  skinDeleteArmed = false;
+  if (skinDeleteTimer !== null) {
+    window.clearTimeout(skinDeleteTimer);
+    skinDeleteTimer = null;
+  }
+  const button = document.getElementById('kb-skin-profile-delete');
+  if (button) button.textContent = t('menu.kb_skin_delete');
+}
+
+function submitSkinName(): void {
+  const mode = skinNameMode;
+  const input = document.getElementById('kb-skin-name-input') as HTMLInputElement | null;
+  if (!mode || !input) return;
+  if (!currentSkinLayoutAvailable()) return;
+  const name = normalizeKeyboardSkinName(input.value);
+  if (!name) {
+    input.focus();
+    return;
+  }
+  const layoutId = settings.keyboardLayout;
+  const skinId = activeKeyboardSkinEntry(settings.keyboardSkins, layoutId).id;
+  setSkinNameForm(null);
+  void applyKeyboardSkinOp(
+    layoutId,
+    mode === 'rename'
+      ? { type: 'rename', skinId, name }
+      : { type: 'create', name, ...(mode === 'copy' ? { sourceSkinId: skinId } : {}) },
+  );
+}
+
+function deleteActiveKeyboardSkin(): void {
+  if (!currentSkinLayoutAvailable()) return;
+  const layoutId = settings.keyboardLayout;
+  const store = layoutKeyboardSkins(settings.keyboardSkins, layoutId);
+  if (store.skins.length <= 1) return;
+  if (!skinDeleteArmed) {
+    skinDeleteArmed = true;
+    const button = document.getElementById('kb-skin-profile-delete');
+    if (button) button.textContent = t('menu.kb_skin_delete_confirm');
+    skinDeleteTimer = window.setTimeout(disarmSkinDelete, 3200);
+    return;
+  }
+  disarmSkinDelete();
+  const skinId = activeKeyboardSkinEntry(settings.keyboardSkins, layoutId).id;
+  void applyKeyboardSkinOp(layoutId, { type: 'delete', skinId });
+}
+
+function selectKeyboardSkin(skinId: string): void {
+  const layoutId = settings.keyboardLayout;
+  if (skinOpBusy || !currentSkinLayoutAvailable()) return;
+  if (activeKeyboardSkinEntry(settings.keyboardSkins, layoutId).id === skinId) return;
+  const pending: PendingSkinPatch = { layoutId, skinId, select: true };
+  pendingSkinPatches.push(pending);
+  settings = {
+    ...settings,
+    keyboardSkins: withKeyboardSkinSelection(settings.keyboardSkins, layoutId, skinId),
+  };
+  syncKeyboardSkinUI();
+  void applyKeyboardSkinOp(layoutId, { type: 'select', skinId }, pending);
+}
+
+/** Structural list changes await the backend so ids and ordering stay canonical. */
+function applyKeyboardSkinOp(
+  layoutId: string,
+  op: KeyboardSkinOp,
+  pending?: PendingSkinPatch,
+): Promise<void> {
+  if (skinOpBusy || !currentSkinLayoutAvailable()) return settingsPatchChain;
+  skinOpBusy = true;
+  const before = settings;
+  syncKeyboardSkinUI();
+  const run = async () => {
+    const startEpoch = confirmedEpoch;
+    try {
+      const updated = await invoke<AppSettings>('set_keyboard_skin', {
+        layoutId,
+        op,
+      });
+      if (shouldAdoptFullReply(startEpoch, confirmedEpoch)) {
+        confirmedSettings = updated;
+        confirmedEpoch++;
+      }
+      settings = mergePendingSettings(confirmedSettings ?? updated);
+      syncUI();
+    } catch (err) {
+      console.error('Failed to update keyboard skin list:', err);
+      // Drop the optimistic state before the recovery read so a failed
+      // selection cannot survive and keep editing the wrong skin.
+      if (pending) {
+        const settled = settleFailedSkinOp(
+          confirmedSettings,
+          before,
+          pendingSkinPatches,
+          pending,
+          pendingSettingsPatches,
+        );
+        pendingSkinPatches = settled.pending;
+        settings = settled.settings;
+      } else {
+        settings = mergePendingSettings(confirmedSettings ?? before);
+      }
+      syncUI();
+      const epoch = confirmedEpoch;
+      try {
+        const committed = await invoke<AppSettings>('get_settings');
+        if (shouldAcceptRecovery(epoch, confirmedEpoch)) {
+          confirmedSettings = committed;
+          confirmedEpoch++;
+          settings = mergePendingSettings(committed);
+          syncUI();
+        }
+      } catch {
+        // Static/browser preview has no backend to re-fetch from.
+      }
+    } finally {
+      skinOpBusy = false;
+      if (pending) {
+        pendingSkinPatches = pendingSkinPatches.filter((entry) => entry !== pending);
+      }
+      syncKeyboardSkinUI();
+    }
+  };
+  settingsPatchChain = settingsPatchChain.then(run, run);
+  return settingsPatchChain;
+}
+
+/** Structural ops must not let an edit race into the old/soon-deleted skin. */
+function setSkinEditorLocked(locked: boolean): void {
+  const skinSelect = document.getElementById('kb-skin-select') as HTMLSelectElement | null;
+  if (skinSelect) skinSelect.disabled = locked;
+  const caseSelect = document.getElementById('kb-case-select') as HTMLSelectElement | null;
+  if (caseSelect) caseSelect.disabled = locked;
+  for (const part of KEYBOARD_SKIN_PARTS) {
+    const button = document.querySelector<HTMLButtonElement>(`[data-skinpart="${part}"]`);
+    if (button) button.disabled = locked;
+  }
+  for (const part of KEYBOARD_CASE_PARTS) {
+    const button = document.querySelector<HTMLButtonElement>(`[data-casepart="${part}"]`);
+    if (button) button.disabled = locked;
+  }
+  for (const id of [
+    'kb-keycap-height',
+    'kb-key-clear-all',
+    'kb-key-clear',
+    'kb-skin-reset',
+    'kb-skin-hex',
+    'kb-skin-hue',
+  ]) {
+    const control = document.getElementById(id) as
+      | HTMLInputElement
+      | HTMLButtonElement
+      | null;
+    if (control) control.disabled = locked;
+  }
+  const sv = document.getElementById('kb-skin-sv');
+  if (sv) {
+    sv.style.pointerEvents = locked ? 'none' : '';
+    sv.tabIndex = locked ? -1 : 0;
+  }
+  document
+    .querySelectorAll<HTMLButtonElement>('#kb-key-preview [data-preview-key]')
+    .forEach((button) => {
+      button.disabled = locked;
+    });
+}
+
+function syncKeyboardSkinUI(): void {
+  const layoutId = getKeyboardLayout(settings.keyboardLayout).baseId;
+  const store = layoutKeyboardSkins(settings.keyboardSkins, layoutId);
+  const activeEntry = activeKeyboardSkinEntry(settings.keyboardSkins, layoutId);
+  const uiKey = `${layoutId}:${activeEntry.id}`;
+  if (profileUiKey !== uiKey) {
+    profileUiKey = uiKey;
+    setSkinNameForm(null);
+    disarmSkinDelete();
+  }
+  const profileSelect = document.getElementById('kb-skin-profile-select') as HTMLSelectElement | null;
+  if (profileSelect) {
+    const signature = `${t('menu.kb_skin_default')}\u0002${store.skins
+      .map((entry) => `${entry.id}\u0000${entry.name}`)
+      .join('\u0001')}`;
+    if (profileSelect.dataset.signature !== signature) {
+      profileSelect.dataset.signature = signature;
+      profileSelect.replaceChildren();
+      for (const entry of store.skins) {
+        profileSelect.appendChild(new Option(skinDisplayName(entry.name), entry.id));
+      }
+    }
+    const layoutAvailable = currentSkinLayoutAvailable();
+    profileSelect.value = activeEntry.id;
+    profileSelect.disabled = skinOpBusy || !layoutAvailable;
+    profileSelect.title = layoutAvailable ? '' : t('menu.kb_unavailable');
+  }
+  const layoutAvailable = currentSkinLayoutAvailable();
+  const newButton = document.getElementById('kb-skin-profile-new') as HTMLButtonElement | null;
+  if (newButton) {
+    newButton.disabled =
+      skinOpBusy || !layoutAvailable || store.skins.length >= MAX_KEYBOARD_SKINS_PER_LAYOUT;
+  }
+  const copyButton = document.getElementById('kb-skin-profile-copy') as HTMLButtonElement | null;
+  if (copyButton) {
+    copyButton.disabled =
+      skinOpBusy || !layoutAvailable || store.skins.length >= MAX_KEYBOARD_SKINS_PER_LAYOUT;
+  }
+  const renameButton = document.getElementById('kb-skin-profile-rename') as HTMLButtonElement | null;
+  if (renameButton) renameButton.disabled = skinOpBusy || !layoutAvailable;
+  const deleteButton = document.getElementById('kb-skin-profile-delete') as HTMLButtonElement | null;
+  if (deleteButton) {
+    const disabled = skinOpBusy || !layoutAvailable || store.skins.length <= 1;
+    deleteButton.disabled = disabled;
+    if (disabled && skinDeleteArmed) disarmSkinDelete();
+    deleteButton.textContent = t(
+      skinDeleteArmed ? 'menu.kb_skin_delete_confirm' : 'menu.kb_skin_delete',
+    );
+  }
+  setSkinEditorLocked(skinOpBusy || !layoutAvailable);
+  const skin = currentKeyboardSkin();
+  const select = document.getElementById('kb-skin-select') as HTMLSelectElement | null;
+  if (select) select.value = skin.preset;
+  const caseSelect = document.getElementById('kb-case-select') as HTMLSelectElement | null;
+  if (caseSelect) caseSelect.value = skin.casePreset;
+  if (skinEditMode === 'skin' && skin.preset !== 'custom') {
+    skinEditMode = skin.casePreset === 'custom' ? 'case' : 'key';
+  } else if (skinEditMode === 'case' && skin.casePreset !== 'custom') {
+    skinEditMode = skin.preset === 'custom' ? 'skin' : 'key';
+  } else if (skinEditMode === 'key' && !selectedKeyId) {
+    skinEditMode = skin.preset === 'custom' ? 'skin' : skin.casePreset === 'custom' ? 'case' : 'key';
+  }
+  if (skin.casePreset !== 'follow' && (skinEditPart === 'plate' || skinEditPart === 'shell')) {
+    skinEditPart = 'keycap';
+  }
+  const editor = document.getElementById('kb-skin-editor');
+  editor?.classList.toggle('hidden', skin.preset !== 'custom');
+  const caseEditor = document.getElementById('kb-case-editor');
+  caseEditor?.classList.toggle('hidden', skin.casePreset !== 'custom');
+  for (const part of KEYBOARD_SKIN_PARTS) {
+    const button = document.querySelector<HTMLButtonElement>(`[data-skinpart="${part}"]`);
+    if (!button) continue;
+    button.classList.toggle(
+      'hidden',
+      skin.casePreset !== 'follow' && (part === 'plate' || part === 'shell'),
+    );
+    button.classList.toggle('active', skinEditMode === 'skin' && part === skinEditPart);
+    const swatch = button.querySelector<HTMLElement>('.kb-skin-swatch');
+    if (swatch) swatch.style.background = skin.custom[part];
+  }
+  for (const part of KEYBOARD_CASE_PARTS) {
+    const button = document.querySelector<HTMLButtonElement>(`[data-casepart="${part}"]`);
+    if (!button) continue;
+    button.classList.toggle('active', skinEditMode === 'case' && part === caseEditPart);
+    const swatch = button.querySelector<HTMLElement>('.kb-skin-swatch');
+    if (swatch) swatch.style.background = caseCustomColor(skin, part);
+  }
+  const heightEl = document.getElementById('kb-keycap-height') as HTMLInputElement | null;
+  if (heightEl) heightEl.value = String(Math.round(skin.keycapHeight * 100));
+  const heightValue = document.getElementById('kb-keycap-height-value');
+  if (heightValue) heightValue.textContent = `${Math.round(skin.keycapHeight * 100)}%`;
+  renderKeyPreview(skin);
+  const selected = document.getElementById('kb-key-selected');
+  if (selected) {
+    selected.textContent = selectedKeyId
+      ? t('menu.kb_key_selected', { key: selectedKeyId })
+      : t('menu.kb_key_none');
+  }
+  syncSkinPicker(skin);
+}
+
+function applyKeyboardSkinPreset(preset: string): void {
+  if (!isKeyboardSkinPreset(preset)) return;
+  if (preset === 'custom') skinEditMode = 'skin';
+  const white = whiteKeyboardForPreset(preset);
+  void applyKeyboardSkinPatch({
+    preset,
+    ...(white === null ? {} : { whiteKeyboard: white }),
+  });
+}
+
+function applyKeyboardCasePreset(preset: string): void {
+  if (!isKeyboardCasePreset(preset)) return;
+  if (preset === 'custom') skinEditMode = 'case';
+  void applyKeyboardSkinPatch({ casePreset: preset });
+}
+
+function commitKeyboardSkinColor(hex: string, target = captureEditTarget()): void {
+  void applyKeyboardSkinPatch(targetPatch(target, hex), target.layoutId, target.skinId);
+}
+
+function commitPickedColor(
+  exactHex?: string,
+  target = captureEditTarget(),
+  hsv = pickerHsv,
+): void {
+  // Hex entry commits exactly what was typed; HSV -> hex is lossy at the byte level.
+  const hex = exactHex ?? hsvToHex(hsv.h, hsv.s, hsv.v);
+  // Keep the picker's exact HSV position; hex -> HSV is lossy for greys.
+  skinTuningTarget = targetKey(target);
+  skinTuningColor = hex;
+  renderSkinPicker(hsv, exactHex);
+  commitKeyboardSkinColor(hex, target);
+}
+
+function resetActiveSkinTarget(): void {
+  if (skinEditMode === 'skin') {
+    const skin = currentKeyboardSkin();
+    const custom =
+      skin.casePreset === 'follow'
+        ? { ...DEFAULT_KEYBOARD_SKIN_CUSTOM }
+        : {
+            keycap: DEFAULT_KEYBOARD_SKIN_CUSTOM.keycap,
+            modifier: DEFAULT_KEYBOARD_SKIN_CUSTOM.modifier,
+            accent: DEFAULT_KEYBOARD_SKIN_CUSTOM.accent,
+            legend: DEFAULT_KEYBOARD_SKIN_CUSTOM.legend,
+          };
+    void applyKeyboardSkinPatch({ custom });
+    return;
+  }
+  if (skinEditMode === 'case') {
+    void applyKeyboardSkinPatch({
+      custom: {
+        shell: DEFAULT_KEYBOARD_SKIN_CUSTOM.shell,
+        plate: DEFAULT_KEYBOARD_SKIN_CUSTOM.plate,
+        bezel: null,
+      },
+    });
+    return;
+  }
+  if (selectedKeyId) {
+    void applyKeyboardSkinPatch({ keyOverrides: { [selectedKeyId]: null } });
+  }
+}
+
 function syncUI(): void {
   setActiveLocale(settings.language, resolvedBackendLocale);
   applyDomTranslations();
@@ -819,6 +1462,7 @@ function syncUI(): void {
 
   const kbOrient: KeyboardOrientation = settings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat';
   syncDeskOptions(settings, isMacPlatform(), padUnavailable);
+  syncKeyboardSkinUI();
   if (kbLayoutSelectEl) renderLayoutSelect(kbLayoutSelectEl, settings.keyboardLayout);
   document.querySelectorAll<HTMLButtonElement>('[data-kborient]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.kborient === kbOrient);
@@ -987,18 +1631,107 @@ function syncUI(): void {
   }
 }
 
-async function applySettingsPatch(patch: Partial<AppSettings>): Promise<void> {
+function mergePendingSettings(base: AppSettings): AppSettings {
+  return replayPendingSettings(base, pendingSettingsPatches, pendingSkinPatches);
+}
+
+function applyKeyboardSkinPatch(
+  patch: KeyboardSkinPatch,
+  layoutId = settings.keyboardLayout,
+  skinId = activeKeyboardSkinEntry(settings.keyboardSkins, layoutId).id,
+): Promise<void> {
+  // A structural op owns the library until it settles; late edits would bind
+  // to the old/soon-deleted skin.
+  if (skinOpBusy || !currentSkinLayoutAvailable()) return settingsPatchChain;
+  const op: KeyboardSkinOp = { type: 'patch', skinId, patch };
   const seq = ++settingsPatchSeq;
-  settings = { ...settings, ...patch };
+  const before = settings;
+  const entry = { layoutId, skinId, patch };
+  settings = {
+    ...settings,
+    keyboardSkins: withKeyboardSkinPatch(settings.keyboardSkins, layoutId, skinId, patch),
+  };
+  pendingSkinPatches.push(entry);
   syncUI();
-  try {
-    const updated = await invoke<AppSettings>('update_settings', { patch: settings });
-    if (seq !== settingsPatchSeq) return;
-    settings = updated;
-    syncUI();
-  } catch (err) {
-    console.error('Failed to update settings:', err);
-  }
+  const run = async () => {
+    try {
+      const startEpoch = confirmedEpoch;
+      // Field-level write: the backend merges only these fields under its lock,
+      // so unrelated settings or palette channels can never be rolled back.
+      const updated = await invoke<AppSettings>('set_keyboard_skin', {
+        layoutId,
+        op,
+      });
+      confirmedSettings =
+        confirmedSettings && !shouldAdoptFullReply(startEpoch, confirmedEpoch)
+          ? mergeConfirmedSkin(
+              confirmedSettings,
+              layoutId,
+              skinId,
+              patch,
+              updated,
+            )
+          : updated;
+      confirmedEpoch++;
+      if (seq !== settingsPatchSeq) return;
+      pendingSkinPatches = pendingSkinPatches.filter((pending) => pending !== entry);
+      settings = mergePendingSettings(confirmedSettings ?? updated);
+      syncUI();
+    } catch (err) {
+      console.error('Failed to update keyboard skin:', err);
+      pendingSkinPatches = pendingSkinPatches.filter((pending) => pending !== entry);
+      settings = mergePendingSettings(confirmedSettings ?? before);
+      syncUI();
+      const epoch = confirmedEpoch;
+      try {
+        const committed = await invoke<AppSettings>('get_settings');
+        if (shouldAcceptRecovery(epoch, confirmedEpoch)) {
+          confirmedSettings = committed;
+          confirmedEpoch++;
+          settings = mergePendingSettings(committed);
+          syncUI();
+        }
+      } catch {
+        // Static/browser preview has no backend to re-fetch from.
+      }
+    } finally {
+      pendingSkinPatches = pendingSkinPatches.filter((pending) => pending !== entry);
+    }
+  };
+  settingsPatchChain = settingsPatchChain.then(run, run);
+  return settingsPatchChain;
+}
+
+function applySettingsPatch(patch: Partial<AppSettings>): Promise<void> {
+  const seq = ++settingsPatchSeq;
+  // Apply optimistically so the next patch builds on this one; only the IPC
+  // call is serialized so older full snapshots can never land last.
+  settings = { ...settings, ...patch };
+  const snapshot = settings;
+  pendingSettingsPatches.push(patch);
+  syncUI();
+  const run = async () => {
+    try {
+      const startEpoch = confirmedEpoch;
+      const updated = await invoke<AppSettings>('update_settings', { patch: snapshot });
+      confirmedSettings =
+        confirmedSettings && !shouldAdoptFullReply(startEpoch, confirmedEpoch)
+          ? mergeConfirmedGeneric(confirmedSettings, patch, updated)
+          : updated;
+      confirmedEpoch++;
+      if (seq !== settingsPatchSeq) return;
+      // This reply already contains every earlier patch; later ones stay queued.
+      pendingSettingsPatches = pendingSettingsPatches.filter((pending) => pending !== patch);
+      settings = mergePendingSettings(confirmedSettings ?? updated);
+      syncUI();
+    } catch (err) {
+      console.error('Failed to update settings:', err);
+    } finally {
+      pendingSettingsPatches = pendingSettingsPatches.filter((entry) => entry !== patch);
+    }
+  };
+  settingsPatchChain = settingsPatchChain.then(run, run);
+  return settingsPatchChain;
 }
 
 let autostartBusy = false;
@@ -1204,7 +1937,7 @@ async function bootstrap(): Promise<void> {
     }
 
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-emotion], [data-treatflavor], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma]',
+      '[data-action], [data-emotion], [data-treatflavor], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kborient], [data-pointer], [data-tailmode], [data-fpscap], [data-livechroma]',
     );
     if (!target) return;
 
@@ -1309,11 +2042,7 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
-      const finish = target.dataset.finish;
-      if (finish === 'black' || finish === 'white') {
-        void applySettingsPatch({ whiteKeyboard: finish === 'white' });
-        return;
-      }
+
 
       const kbOrientAttr = target.dataset.kborient;
       if (kbOrientAttr === 'cat' || kbOrientAttr === 'viewer') {
@@ -1390,7 +2119,11 @@ async function bootstrap(): Promise<void> {
         case 'restore-pet-status':
           void invoke<PetRuntimeStatus>('set_pet_visible_from_menu', { visible: true })
             .then((next) => {
-              petRuntimeStatus = next;
+              petRuntimeStatus = {
+                ...petRuntimeStatus,
+                visible: next.visible,
+                pausedGuard: next.pausedGuard,
+              };
               syncPetRuntimeUI();
             })
             .catch(() => {});
@@ -1401,7 +2134,11 @@ async function bootstrap(): Promise<void> {
             visible: !currentlyVisible,
           })
             .then((next) => {
-              petRuntimeStatus = next;
+              petRuntimeStatus = {
+                ...petRuntimeStatus,
+                visible: next.visible,
+                pausedGuard: next.pausedGuard,
+              };
               syncPetRuntimeUI();
             })
             .catch(() => {});
@@ -1410,7 +2147,11 @@ async function bootstrap(): Promise<void> {
         case 'toggle-pause-guard':
           void invoke<PetRuntimeStatus>('toggle_pause_guard_from_menu')
             .then((next) => {
-              petRuntimeStatus = next;
+              petRuntimeStatus = {
+                ...petRuntimeStatus,
+                visible: next.visible,
+                pausedGuard: next.pausedGuard,
+              };
               syncPetRuntimeUI();
             })
             .catch(() => {});
@@ -1525,6 +2266,211 @@ async function bootstrap(): Promise<void> {
       });
     });
   }
+
+  const skinSelectEl = document.getElementById('kb-skin-select') as HTMLSelectElement | null;
+  skinSelectEl?.addEventListener('change', () => {
+    void initReadyPromise.then(() => applyKeyboardSkinPreset(skinSelectEl.value));
+  });
+
+  const caseSelectEl = document.getElementById('kb-case-select') as HTMLSelectElement | null;
+  caseSelectEl?.addEventListener('change', () => {
+    void initReadyPromise.then(() => applyKeyboardCasePreset(caseSelectEl.value));
+  });
+
+  const profileSelectEl = document.getElementById(
+    'kb-skin-profile-select',
+  ) as HTMLSelectElement | null;
+  profileSelectEl?.addEventListener('change', () => {
+    selectKeyboardSkin(profileSelectEl.value);
+  });
+  document.getElementById('kb-skin-profile-new')?.addEventListener('click', () => {
+    setSkinNameForm('create');
+  });
+  document.getElementById('kb-skin-profile-copy')?.addEventListener('click', () => {
+    setSkinNameForm('copy');
+  });
+  document.getElementById('kb-skin-profile-rename')?.addEventListener('click', () => {
+    setSkinNameForm('rename');
+  });
+  document.getElementById('kb-skin-profile-delete')?.addEventListener('click', () => {
+    deleteActiveKeyboardSkin();
+  });
+  const skinNameInputEl = document.getElementById(
+    'kb-skin-name-input',
+  ) as HTMLInputElement | null;
+  skinNameInputEl?.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      submitSkinName();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setSkinNameForm(null);
+    }
+  });
+  document.getElementById('kb-skin-name-ok')?.addEventListener('click', () => {
+    submitSkinName();
+  });
+  document.getElementById('kb-skin-name-cancel')?.addEventListener('click', () => {
+    setSkinNameForm(null);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-skinpart]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const part = button.dataset.skinpart;
+      if (!part || !KEYBOARD_SKIN_PARTS.includes(part as SkinChannel)) return;
+      skinEditMode = 'skin';
+      skinEditPart = part as SkinChannel;
+      syncKeyboardSkinUI();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-casepart]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const part = button.dataset.casepart;
+      if (!part || !KEYBOARD_CASE_PARTS.includes(part as CasePart)) return;
+      skinEditMode = 'case';
+      caseEditPart = part as CasePart;
+      syncKeyboardSkinUI();
+    });
+  });
+
+  const heightEl = document.getElementById('kb-keycap-height') as HTMLInputElement | null;
+  heightEl?.addEventListener('input', () => {
+    const valueEl = document.getElementById('kb-keycap-height-value');
+    if (valueEl) valueEl.textContent = `${heightEl.value}%`;
+  });
+  heightEl?.addEventListener('change', () => {
+    const percent = Number(heightEl.value);
+    if (!Number.isFinite(percent)) return;
+    void initReadyPromise.then(() =>
+      applyKeyboardSkinPatch({ keycapHeight: percent / 100 }),
+    );
+  });
+
+  document.getElementById('kb-key-clear-all')?.addEventListener('click', () => {
+    void initReadyPromise.then(() => applyKeyboardSkinPatch({ keyOverrides: null }));
+  });
+  document.getElementById('kb-key-clear')?.addEventListener('click', () => {
+    if (!selectedKeyId) return;
+    const keyId = selectedKeyId;
+    void initReadyPromise.then(() =>
+      applyKeyboardSkinPatch({ keyOverrides: { [keyId]: null } }),
+    );
+  });
+
+  const skinHexEl = document.getElementById('kb-skin-hex') as HTMLInputElement | null;
+  const skinSvEl = document.getElementById('kb-skin-sv');
+  const skinHueEl = document.getElementById('kb-skin-hue') as HTMLInputElement | null;
+  const previewSkinColor = () => renderSkinPicker(pickerHsv);
+  const updateSvFromPoint = (clientX: number, clientY: number) => {
+    if (!skinSvEl) return;
+    const rect = skinSvEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const x = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const y = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    pickerHsv = { ...pickerHsv, s: Math.round(x * 100), v: Math.round((1 - y) * 100) };
+    previewSkinColor();
+  };
+  let svPointer: number | null = null;
+  let svTarget: SkinEditTarget | null = null;
+  let svHue = 0;
+  const cancelSvDrag = () => {
+    svPointer = null;
+    svTarget = null;
+    const stored = activeEditColor(currentKeyboardSkin());
+    if (stored) {
+      pickerHsv = hexToHsv(stored);
+      renderSkinPicker(pickerHsv, stored);
+    }
+  };
+  const svTargetMoved = () => {
+    if (!svTarget) return false;
+    return targetKey(captureEditTarget()) !== targetKey(svTarget);
+  };
+  skinSvEl?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    svPointer = e.pointerId;
+    svTarget = captureEditTarget();
+    svHue = pickerHsv.h;
+    skinSvEl.setPointerCapture(e.pointerId);
+    updateSvFromPoint(e.clientX, e.clientY);
+  });
+  skinSvEl?.addEventListener('pointermove', (e) => {
+    if (svPointer === null || e.pointerId !== svPointer) return;
+    if (svTargetMoved()) {
+      cancelSvDrag();
+      return;
+    }
+    updateSvFromPoint(e.clientX, e.clientY);
+  });
+  skinSvEl?.addEventListener('pointerup', (e) => {
+    if (svPointer === null || e.pointerId !== svPointer) return;
+    if (svTargetMoved()) {
+      cancelSvDrag();
+      return;
+    }
+    const target = svTarget ?? captureEditTarget();
+    svPointer = null;
+    svTarget = null;
+    updateSvFromPoint(e.clientX, e.clientY);
+    const hsv = { h: svHue, s: pickerHsv.s, v: pickerHsv.v };
+    void initReadyPromise.then(() => commitPickedColor(undefined, target, hsv));
+  });
+  skinSvEl?.addEventListener('pointercancel', (e) => {
+    if (svPointer === null || e.pointerId !== svPointer) return;
+    cancelSvDrag();
+  });
+  skinSvEl?.addEventListener('lostpointercapture', () => {
+    if (svPointer !== null) cancelSvDrag();
+  });
+  skinSvEl?.addEventListener('keydown', (e) => {
+    if (skinOpBusy) return;
+    const step = e.shiftKey ? 10 : 2;
+    let s = pickerHsv.s;
+    let v = pickerHsv.v;
+    if (e.key === 'ArrowLeft') s -= step;
+    else if (e.key === 'ArrowRight') s += step;
+    else if (e.key === 'ArrowUp') v += step;
+    else if (e.key === 'ArrowDown') v -= step;
+    else return;
+    e.preventDefault();
+    pickerHsv = {
+      h: pickerHsv.h,
+      s: Math.max(0, Math.min(100, s)),
+      v: Math.max(0, Math.min(100, v)),
+    };
+    previewSkinColor();
+    void initReadyPromise.then(() => commitPickedColor());
+  });
+  skinHueEl?.addEventListener('input', () => {
+    const h = Number(skinHueEl.value);
+    pickerHsv = { ...pickerHsv, h: Number.isFinite(h) ? Math.max(0, Math.min(359, h)) : 0 };
+    previewSkinColor();
+  });
+  skinHueEl?.addEventListener('change', () => {
+    void initReadyPromise.then(() => commitPickedColor());
+  });
+  skinHexEl?.addEventListener('change', () => {
+    const value = skinHexEl.value.trim();
+    const hex = value.startsWith('#') ? value : `#${value}`;
+    if (!isHexColor(hex)) {
+      const stored = activeEditColor(currentKeyboardSkin());
+      if (stored) {
+        pickerHsv = hexToHsv(stored);
+        renderSkinPicker(pickerHsv, stored);
+      }
+      return;
+    }
+    pickerHsv = hexToHsv(hex.toLowerCase());
+    skinHexEl.value = hex.toLowerCase();
+    void initReadyPromise.then(() => commitPickedColor(hex.toLowerCase()));
+  });
+  document.getElementById('kb-skin-reset')?.addEventListener('click', () => {
+    void initReadyPromise.then(() => resetActiveSkinTarget());
+  });
 
   if (displaySelectEl) {
     displaySelectEl.addEventListener('change', () => {
@@ -1668,7 +2614,6 @@ async function bootstrap(): Promise<void> {
       cachedUpd,
       resolvedLoc,
       loadedAdmin,
-      loadedRuntime,
       loadedDisplays,
       loadedLayouts,
     ] = await Promise.all([
@@ -1678,10 +2623,6 @@ async function bootstrap(): Promise<void> {
       invoke<UpdateInfo | null>('get_cached_update_info').catch(() => null),
       invoke<string>('get_resolved_locale').catch(() => ''),
       invoke<AdminStatus>('get_admin_status').catch(() => ({ supported: false, elevated: false })),
-      invoke<PetRuntimeStatus>('get_pet_runtime_status').catch(() => ({
-        visible: true,
-        pausedGuard: false,
-      })),
       invoke<DisplaySelectorState>('get_display_selector_state').catch(() => ({
         supported: false,
         selectedId: null,
@@ -1691,8 +2632,23 @@ async function bootstrap(): Promise<void> {
     ]);
     if (loadedLayouts) applyLayoutsFile(loadedLayouts);
     settings = loadedSettings;
+    confirmedSettings = loadedSettings;
+    confirmedEpoch++;
     adminStatus = loadedAdmin;
-    petRuntimeStatus = loadedRuntime;
+    // Register before the snapshot read so a renderer switch during startup cannot be lost.
+    const rendererEpochBefore = rendererEpoch;
+    await listen<boolean>('kuro-renderer-mode', (ev) => {
+      rendererEpoch++;
+      petRuntimeStatus = { ...petRuntimeStatus, renderer3d: Boolean(ev.payload) };
+      syncKeyboardSkinUI();
+    });
+    const loadedRuntime = await invoke<PetRuntimeStatus>('get_pet_runtime_status').catch(
+      () => petRuntimeStatus,
+    );
+    petRuntimeStatus =
+      rendererEpoch === rendererEpochBefore
+        ? loadedRuntime
+        : { ...loadedRuntime, renderer3d: petRuntimeStatus.renderer3d };
     displaySelectorState = loadedDisplays;
     if (Array.isArray(loadedCats) && loadedCats.length > 0) {
       catList = loadedCats;
@@ -2001,7 +2957,9 @@ async function bootstrap(): Promise<void> {
   await listen<AppSettings>('kuro-settings', (ev) => {
     const prevWinDisplayId = settings.windowsDisplayId ?? null;
     const prevMacDisplayId = settings.displayId ?? null;
-    settings = ev.payload;
+    confirmedSettings = ev.payload;
+    confirmedEpoch++;
+    settings = mergePendingSettings(ev.payload);
     const nextWinDisplayId = settings.windowsDisplayId ?? null;
     const nextMacDisplayId = settings.displayId ?? null;
     syncUI();
@@ -2075,6 +3033,8 @@ async function bootstrap(): Promise<void> {
 
   await listen('kuro-menu-opened', async () => {
     try {
+      const epochBeforeRefresh = confirmedEpoch;
+      const rendererEpochBefore = rendererEpoch;
       const [
         latestSettings,
         latestCats,
@@ -2097,8 +3057,15 @@ async function bootstrap(): Promise<void> {
         invoke<unknown>('get_keyboard_layouts').catch(() => null),
       ]);
       if (latestLayouts) applyLayoutsFile(latestLayouts);
-      settings = latestSettings;
-      petRuntimeStatus = latestRuntime;
+      if (confirmedEpoch === epochBeforeRefresh) {
+        settings = mergePendingSettings(latestSettings);
+        confirmedSettings = latestSettings;
+        confirmedEpoch++;
+      }
+      petRuntimeStatus =
+        rendererEpoch === rendererEpochBefore
+          ? latestRuntime
+          : { ...latestRuntime, renderer3d: petRuntimeStatus.renderer3d };
       displaySelectorState = latestDisplays;
       recordingPauseHotkey = false;
       nameTagComposing = false;
@@ -2118,6 +3085,7 @@ async function bootstrap(): Promise<void> {
       if (resolvedLoc) {
         resolvedBackendLocale = resolvedLoc;
       }
+      profileUiKey = '';
       syncUI();
       renderFooterUpdateState();
       if (tabBodyEl) tabBodyEl.scrollTop = 0;

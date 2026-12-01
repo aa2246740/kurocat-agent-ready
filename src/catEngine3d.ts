@@ -6,6 +6,7 @@ import {
   type CatSkinConfig,
 } from './catSkins';
 import { resolveLayoutKey, type KeyboardLayoutId, type KeySpec } from './keyboardLayout';
+import type { KeyboardSkinSettings } from './keyboardSkin';
 import type { PadPoint } from './trackpad';
 import type { CatHitZone, PeekEdge } from './catEngine';
 import { DEFAULT_TAIL_KEY_IDS, type KeyboardOrientation, type TailKeyMode } from './tailKeyTypes';
@@ -3449,8 +3450,13 @@ export class KuroCatEngine3D {
     }
   }
 
-  public setKeyboardConfig(layout: KeyboardLayoutId, orient: KeyboardOrientation, white = false): void {
-    this.desk.rebuildBoard(resolveLayoutKey(layout), orient, white);
+  public setKeyboardConfig(
+    layout: KeyboardLayoutId,
+    orient: KeyboardOrientation,
+    skin?: KeyboardSkinSettings | null,
+    white = false,
+  ): void {
+    this.desk.rebuildBoard(resolveLayoutKey(layout), orient, skin, white);
     this.syncDeskFloorShadows();
     this.paws.L.keyId = null;
     this.paws.R.keyId = null;

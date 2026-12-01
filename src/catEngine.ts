@@ -8,8 +8,14 @@ import {
   resolveKeyByVk,
 } from './keyboardLayout';
 import type { SceneMetrics } from './layoutMetrics';
-import { macbookFinishes } from './macbookFinish';
 import { paintMacBookLegend } from './macbookLegend';
+import {
+  resolveKeyPaint,
+  resolveKeyboardTheme,
+  shadeHex,
+  type KeyboardSkinSettings,
+  type KeyboardTheme,
+} from './keyboardSkin';
 import {
   drawClickMark,
   PAD_DEPTH_RATIO,
@@ -262,7 +268,7 @@ export class KuroCatEngine {
   public onAfterRender: (() => void) | null = null;
   public catBreed: CatBreed = 'black';
   public customSkin: ResolvedSkin | null = null;
-  private whiteKeyboard = false;
+  private keyboardTheme: KeyboardTheme = resolveKeyboardTheme(null, false, { keycaps: 'sculpted' });
   private readonly pad = new Trackpad();
   private readonly padWidth = 80;
   private get padDepth(): number {
@@ -1815,9 +1821,14 @@ export class KuroCatEngine {
     }
   }
 
-  public setKeyboardConfig(layout: KeyboardLayoutId, orientation: KeyboardOrientation, white = false): void {
+  public setKeyboardConfig(
+    layout: KeyboardLayoutId,
+    orientation: KeyboardOrientation,
+    skin?: KeyboardSkinSettings | null,
+    white = false,
+  ): void {
     const nextLayout = resolveLayoutKey(layout);
-    this.whiteKeyboard = white && getKeyboardLayout(nextLayout).keycaps === 'macbook';
+    this.keyboardTheme = resolveKeyboardTheme(skin, white, getKeyboardLayout(nextLayout));
     const nextOrientation: KeyboardOrientation = orientation === 'viewer' ? 'viewer' : 'cat';
     const layoutChanged = this.keyboardLayout !== nextLayout;
     this.keyboardLayout = nextLayout;
@@ -7471,7 +7482,7 @@ export class KuroCatEngine {
     const layout = getKeyboardLayout(this.keyboardLayout);
     const isCatFacing = this.keyboardOrientation === 'cat';
     const mac = layout.keycaps === 'macbook';
-    const finish = macbookFinishes[this.whiteKeyboard ? 'white' : 'black'];
+    const theme = this.keyboardTheme;
     const metrics2d = this.getMetrics().twoD;
     const padX = 7;
     const padY = 6;
@@ -7516,9 +7527,10 @@ export class KuroCatEngine {
       const w = rawW * depthScale;
       const y = -innerH / 2 + screenRowTop * rowH + gap * 0.5 + press * 2.0;
       const h = rSpan * rowH - gap - 0.8;
+      const paint = resolveKeyPaint(theme, key, mac);
 
-      let topColor = mac ? finish.top : '#f8f8f5';
-      let sideColor = mac ? finish.side : '#d0d2cc';
+      let topColor = paint.top;
+      let sideColor = paint.side;
       if (press > 0.14) {
         topColor = this.customSkin
           ? this.customSkin.accentColor
@@ -7537,17 +7549,15 @@ export class KuroCatEngine {
       } else if (isTailSelected) {
         topColor = pickerAccentTop;
         sideColor = pickerAccentSide;
-      } else if (key.accent === 'orange') {
-        topColor = '#f4a524';
-        sideColor = '#c27a10';
-      } else if (key.accent === 'mod') {
-        topColor = '#efefeb';
-        sideColor = '#c7c9c3';
       }
+
+      // Exposed side depth scales with the height multiplier; at 1.0 this is
+      // exactly the legacy 1.4px side and h - 0.9 top.
+      const topH = Math.max(2, h + 1.4 - 2.3 * theme.keycapHeight);
 
       // When overdrawing an animated key onto the cached base, paint the inner keybed strip behind it
       if (press > 0.01) {
-        targetCtx.fillStyle = mac ? finish.plate : '#d4d6d1';
+        targetCtx.fillStyle = theme.plate2d;
         targetCtx.fillRect(x - 0.4, -innerH / 2 + screenRowTop * rowH + gap * 0.5 - 0.4, w + 0.8, h + 3.8);
       }
 
@@ -7556,35 +7566,35 @@ export class KuroCatEngine {
       targetCtx.fill();
 
       targetCtx.fillStyle = topColor;
-      this.roundRect(targetCtx, x, y, w, h - 0.9, 1.8);
+      this.roundRect(targetCtx, x, y, w, topH, 1.8);
       targetCtx.fill();
 
       if (isTailHovered) {
         targetCtx.save();
         targetCtx.strokeStyle = isTailSelected ? '#111214' : pickerAccentTop;
         targetCtx.lineWidth = 1.65;
-        this.roundRect(targetCtx, x - 0.3, y - 0.3, w + 0.6, h - 0.3, 2.0);
+        this.roundRect(targetCtx, x - 0.3, y - 0.3, w + 0.6, topH + 0.6, 2.0);
         targetCtx.stroke();
         targetCtx.restore();
       } else if (isTailSelected) {
         targetCtx.save();
         targetCtx.strokeStyle = 'rgba(17, 18, 20, 0.55)';
         targetCtx.lineWidth = 0.85;
-        this.roundRect(targetCtx, x + 0.25, y + 0.25, w - 0.5, h - 1.4, 1.6);
+        this.roundRect(targetCtx, x + 0.25, y + 0.25, w - 0.5, topH - 0.5, 1.6);
         targetCtx.stroke();
         targetCtx.restore();
       }
 
       if (mac) {
         targetCtx.save();
-        targetCtx.translate(x + w / 2, y + (h - 0.9) / 2);
+        targetCtx.translate(x + w / 2, y + topH / 2);
         paintMacBookLegend(
           targetCtx,
           key,
           w,
-          h - 0.9,
+          topH,
           isCatFacing,
-          press > 0.14 || isTailSelected ? '#111214' : finish.ink,
+          press > 0.14 || isTailSelected ? '#111214' : paint.ink,
         );
         targetCtx.restore();
         return;
@@ -7608,16 +7618,12 @@ export class KuroCatEngine {
             ? metrics2d.legendFont2
             : metrics2d.legendFont1;
         targetCtx.save();
-        targetCtx.translate(x + w * 0.5, y + (h - 0.9) * 0.50);
+        targetCtx.translate(x + w * 0.5, y + topH * 0.50);
         if (isCatFacing) {
           targetCtx.rotate(Math.PI);
         }
         targetCtx.font = `700 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
-        targetCtx.fillStyle = press > 0.14 || isTailSelected
-          ? '#111214'
-          : key.accent === 'orange'
-            ? '#ffffff'
-            : '#2c2f36';
+        targetCtx.fillStyle = press > 0.14 || isTailSelected ? '#111214' : paint.ink;
         targetCtx.textAlign = 'center';
         targetCtx.textBaseline = 'middle';
         targetCtx.fillText(legend, 0, 0, w * 0.92);
@@ -7629,6 +7635,14 @@ export class KuroCatEngine {
       this.catBreed === 'dafeiyu' ? '#5cc8ff' : this.catBreed === 'ragdoll' ? '#7ac7ff' : '#c8f538';
     const pickerAccentSide =
       this.catBreed === 'dafeiyu' ? '#2563eb' : this.catBreed === 'ragdoll' ? '#4690d8' : '#8cb014';
+    const chassisFill = (g: CanvasRenderingContext2D): string | CanvasGradient => {
+      if (!theme.metallic2d) return theme.chassis2d;
+      const grad = g.createLinearGradient(-botHalfW, 0, botHalfW, 0);
+      grad.addColorStop(0, shadeHex(theme.chassis2d, 0.22));
+      grad.addColorStop(0.55, theme.chassis2d);
+      grad.addColorStop(1, shadeHex(theme.chassis2d, -0.18));
+      return grad;
+    };
 
     if (!this.tailPickerActive) {
       // Cache the entire static keyboard (chassis + Gaussian shadowBlur + all 65/108 unpressed keycaps & legends)
@@ -7638,7 +7652,7 @@ export class KuroCatEngine {
       const padMargin = 20;
       const cacheLogW = Math.ceil(botHalfW * 2 + padMargin * 2);
       const cacheLogH = Math.ceil(this.kbHeight + padMargin * 2);
-      const nextKey = `${this.keyboardLayout}|${this.whiteKeyboard}|${this.keyboardOrientation}|${this.kbWidth}|${this.kbHeight}|${cacheScale}|${this.chromaKeyBg ? 1 : 0}`;
+      const nextKey = `${this.keyboardLayout}|${theme.signature}|${this.keyboardOrientation}|${this.kbWidth}|${this.kbHeight}|${cacheScale}|${this.chromaKeyBg ? 1 : 0}`;
 
       if (!this.kbCacheCanvas || this.kbCacheKey !== nextKey) {
         if (!this.kbCacheCanvas) this.kbCacheCanvas = document.createElement('canvas');
@@ -7662,14 +7676,20 @@ export class KuroCatEngine {
           cg.fill();
           cg.restore();
 
-          cg.fillStyle = mac ? finish.shell : '#24262c';
+          cg.fillStyle = chassisFill(cg);
           cg.strokeStyle = '#363840';
           cg.lineWidth = 1.1;
           this.trapezoidPath(cg, topHalfW, botHalfW, -halfH, halfH, 6.5);
           cg.fill();
           cg.stroke();
 
-          cg.fillStyle = mac ? finish.plate : '#d4d6d1';
+          if (theme.bezel2d) {
+            cg.fillStyle = theme.bezel2d;
+            this.trapezoidPath(cg, topHalfW - 2.5, botHalfW - 2.5, -halfH + 2, halfH - 2, 5);
+            cg.fill();
+          }
+
+          cg.fillStyle = theme.plate2d;
           this.trapezoidPath(cg, topHalfW - 5, botHalfW - 5, -halfH + 4, halfH - 4, 3.5);
           cg.fill();
 
@@ -7704,14 +7724,20 @@ export class KuroCatEngine {
       ctx.fill();
       ctx.restore();
 
-      ctx.fillStyle = mac ? finish.shell : '#24262c';
+      ctx.fillStyle = chassisFill(ctx);
       ctx.strokeStyle = pickerAccentTop;
       ctx.lineWidth = 2.0;
       this.trapezoidPath(ctx, topHalfW, botHalfW, -halfH, halfH, 6.5);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = mac ? finish.plate : '#d4d6d1';
+      if (theme.bezel2d) {
+        ctx.fillStyle = theme.bezel2d;
+        this.trapezoidPath(ctx, topHalfW - 2.5, botHalfW - 2.5, -halfH + 2, halfH - 2, 5);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = theme.plate2d;
       this.trapezoidPath(ctx, topHalfW - 5, botHalfW - 5, -halfH + 4, halfH - 4, 3.5);
       ctx.fill();
 
