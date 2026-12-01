@@ -12,6 +12,8 @@ mod input_hook;
 mod linux_webview;
 #[cfg(any(target_os = "macos", test))]
 mod mac_keycodes;
+#[cfg(any(target_os = "macos", test))]
+mod mac_modifier_mapping;
 #[cfg(target_os = "macos")]
 mod macos_window;
 mod mcp;
