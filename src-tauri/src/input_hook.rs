@@ -2838,12 +2838,14 @@ pub mod macos_hook {
         stale_macos_tcc_services_to_reset, KeySource, RawHookMsg, HOOK_TX, KEY_EVENTS_RECEIVED,
     };
     use crate::mac_keycodes::{keyboard_action_vk, macos_keycode_to_vk, modifier_down};
+    use crate::mac_modifier_mapping::{is_remappable_modifier, ModifierPresses};
     use block2::{Block, RcBlock};
     use objc2_app_kit::{
         NSEvent, NSEventMask, NSEventType, NSWorkspace, NSWorkspaceDidWakeNotification,
         NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
     };
     use objc2_foundation::NSNotification;
+    use std::cell::RefCell;
     use std::ffi::c_void;
     use std::ptr::NonNull;
     use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
@@ -3086,6 +3088,8 @@ pub mod macos_hook {
         fn IOHIDValueGetIntegerValue(value: IOHIDValueRef) -> isize;
         fn IOHIDElementGetUsagePage(element: IOHIDElementRef) -> u32;
         fn IOHIDElementGetUsage(element: IOHIDElementRef) -> u32;
+        fn IOHIDElementGetDevice(element: IOHIDElementRef) -> IOHIDDeviceRef;
+        fn IOHIDDeviceGetService(device: IOHIDDeviceRef) -> u32;
     }
 
     #[link(name = "ApplicationServices", kind = "framework")]
@@ -3683,12 +3687,24 @@ pub mod macos_hook {
         HID_DEVICE_COUNT.fetch_add(1, Ordering::AcqRel);
     }
 
+    extern "C" {
+        fn kurocat_mapped_modifier_usage(service: u32, usage: u32) -> u32;
+    }
+
+    thread_local! {
+        static MODIFIER_PRESSES: RefCell<ModifierPresses> = RefCell::default();
+    }
+
     extern "C" fn hid_device_removed_callback(
         _context: *mut c_void,
         _result: IOReturn,
         _sender: *mut c_void,
-        _device: IOHIDDeviceRef,
+        device: IOHIDDeviceRef,
     ) {
+        if !device.is_null() {
+            let service = unsafe { IOHIDDeviceGetService(device) };
+            MODIFIER_PRESSES.with(|keys| keys.borrow_mut().remove_device(service));
+        }
         let _ = HID_DEVICE_COUNT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
             Some(cur.saturating_sub(1))
         });
@@ -3716,15 +3732,34 @@ pub mod macos_hook {
             }
             let page = IOHIDElementGetUsagePage(elem);
             let usage = IOHIDElementGetUsage(elem);
+            let pressed = IOHIDValueGetIntegerValue(value) != 0;
             let mapped = if page == K_HID_PAGE_KEYBOARD_OR_KEYPAD {
-                hid_usage_to_vk(usage)
+                let logical_usage = if is_remappable_modifier(usage) {
+                    let device = IOHIDElementGetDevice(elem);
+                    if device.is_null() {
+                        usage
+                    } else {
+                        let service = IOHIDDeviceGetService(device);
+                        if service == 0 {
+                            usage
+                        } else {
+                            MODIFIER_PRESSES.with(|keys| {
+                                keys.borrow_mut().resolve(service, usage, pressed, || {
+                                    kurocat_mapped_modifier_usage(service, usage)
+                                })
+                            })
+                        }
+                    }
+                } else {
+                    usage
+                };
+                hid_usage_to_vk(logical_usage)
             } else {
                 keyboard_action_vk(page, usage)
             };
             let Some(vk) = mapped else {
                 return;
             };
-            let pressed = IOHIDValueGetIntegerValue(value) != 0;
             if let Some(tx) = HOOK_TX.get() {
                 if pressed {
                     HID_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
@@ -3909,6 +3944,7 @@ pub mod macos_hook {
                 }
                 HID_ACTIVE.store(false, Ordering::Release);
                 HID_DEVICE_COUNT.store(0, Ordering::Release);
+                MODIFIER_PRESSES.with(|keys| *keys.borrow_mut() = ModifierPresses::default());
                 IOHIDManagerRegisterDeviceMatchingCallback(mgr, None, std::ptr::null_mut());
                 IOHIDManagerRegisterDeviceRemovalCallback(mgr, None, std::ptr::null_mut());
                 IOHIDManagerRegisterInputValueCallback(mgr, None, std::ptr::null_mut());
@@ -6489,6 +6525,33 @@ mod tests {
         assert_eq!(hid_usage_to_vk(0xE7), Some(0x5C)); // RCommand
         assert_eq!(hid_usage_to_vk(0x00), None);
         assert_eq!(hid_usage_to_vk(0x01), None);
+    }
+
+    #[test]
+    fn remapped_hid_modifiers_match_logical_events_without_collapsing_a_chord() {
+        use crate::mac_keycodes::macos_keycode_to_vk;
+        use crate::mac_modifier_mapping::ModifierPresses;
+
+        let mut presses = ModifierPresses::default();
+        let mut dedup = KeyDeduplicator::new();
+        let now = Instant::now();
+        // Left Option -> left Command, left Command -> left Option, Caps -> Esc.
+        let mappings = [(0xe2, 0xe3, 0x37), (0xe3, 0xe2, 0x3a), (0x39, 0x29, 0x35)];
+        for (physical, destination, mac_keycode) in mappings {
+            let resolved = presses.resolve(1, physical, true, || destination);
+            let vk = hid_usage_to_vk(resolved).unwrap();
+            assert_eq!(Some(vk), macos_keycode_to_vk(mac_keycode));
+            assert_eq!(dedup.on_key_down(vk, KeySource::Hid, now), Some(false));
+            assert_eq!(dedup.on_key_down(vk, KeySource::Primary, now), None);
+        }
+        // Command and Option really held together still light both keycaps.
+        assert!(dedup.logical_pressed[0x5b] && dedup.logical_pressed[0xa4]);
+        for (physical, _, _) in mappings {
+            let resolved = presses.resolve(1, physical, false, || unreachable!());
+            let vk = hid_usage_to_vk(resolved).unwrap();
+            assert!(dedup.on_key_up(vk, KeySource::Hid));
+            assert!(!dedup.on_key_up(vk, KeySource::Primary));
+        }
     }
 
     #[test]
