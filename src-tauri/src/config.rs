@@ -379,6 +379,772 @@ pub fn normalize_name_tag_material(raw: &str) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct KeyboardSkinCustom {
+    #[serde(default = "default_skin_keycap")]
+    pub keycap: String,
+    #[serde(default = "default_skin_modifier")]
+    pub modifier: String,
+    #[serde(default = "default_skin_accent")]
+    pub accent: String,
+    #[serde(default = "default_skin_legend")]
+    pub legend: String,
+    #[serde(default = "default_skin_plate")]
+    pub plate: String,
+    #[serde(default = "default_skin_shell")]
+    pub shell: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bezel: Option<String>,
+}
+
+impl Default for KeyboardSkinCustom {
+    fn default() -> Self {
+        Self {
+            keycap: default_skin_keycap(),
+            modifier: default_skin_modifier(),
+            accent: default_skin_accent(),
+            legend: default_skin_legend(),
+            plate: default_skin_plate(),
+            shell: default_skin_shell(),
+            bezel: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyboardSkinSettings {
+    #[serde(default = "default_keyboard_skin_preset")]
+    pub preset: String,
+    #[serde(default)]
+    pub custom: KeyboardSkinCustom,
+    #[serde(default = "default_keyboard_case_preset")]
+    pub case_preset: String,
+    /// MacBook silver finish for `auto`; explicit macbook presets ignore it.
+    #[serde(default)]
+    pub white_keyboard: bool,
+    #[serde(default)]
+    pub key_overrides: BTreeMap<String, String>,
+    #[serde(default = "default_keycap_height")]
+    pub keycap_height: f64,
+}
+
+impl Default for KeyboardSkinSettings {
+    fn default() -> Self {
+        Self {
+            preset: default_keyboard_skin_preset(),
+            custom: KeyboardSkinCustom::default(),
+            case_preset: default_keyboard_case_preset(),
+            white_keyboard: false,
+            key_overrides: BTreeMap::new(),
+            keycap_height: default_keycap_height(),
+        }
+    }
+}
+
+pub const MAX_KEYBOARD_SKIN_LAYOUTS: usize = 32;
+pub const MAX_KEYBOARD_SKINS_PER_LAYOUT: usize = 16;
+pub const MAX_KEYBOARD_SKIN_NAME_CHARS: usize = 24;
+
+/// One saved keyboard skin (keycaps + shell) inside a layout's library.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedKeyboardSkin {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_keyboard_skin")]
+    pub skin: KeyboardSkinSettings,
+}
+
+/// The named skins owned by one keyboard layout, plus the selected entry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutKeyboardSkins {
+    #[serde(default)]
+    pub active_id: String,
+    #[serde(default)]
+    pub skins: Vec<NamedKeyboardSkin>,
+}
+
+impl LayoutKeyboardSkins {
+    pub fn default_entry() -> Self {
+        Self {
+            active_id: "default".to_string(),
+            skins: vec![NamedKeyboardSkin {
+                id: "default".to_string(),
+                name: String::new(),
+                skin: KeyboardSkinSettings::default(),
+            }],
+        }
+    }
+
+    fn active_entry(&self) -> Option<&NamedKeyboardSkin> {
+        self.skins
+            .iter()
+            .find(|entry| entry.id == self.active_id)
+            .or_else(|| self.skins.first())
+    }
+
+}
+
+/// Per-layout skin libraries, keyed by the settings-level layout id.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct KeyboardSkinLibrary(pub BTreeMap<String, LayoutKeyboardSkins>);
+
+impl KeyboardSkinLibrary {
+    /// Resolves the selected skin of `layout_id`, falling back to the first
+    /// entry and finally to the built-in default without materializing a record.
+    pub fn active_skin(&self, layout_id: &str) -> KeyboardSkinSettings {
+        self.0
+            .get(layout_id)
+            .and_then(LayoutKeyboardSkins::active_entry)
+            .map(|entry| entry.skin.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn ensure_layout(&mut self, layout_id: &str) -> &mut LayoutKeyboardSkins {
+        self.0
+            .entry(layout_id.to_string())
+            .or_insert_with(LayoutKeyboardSkins::default_entry)
+    }
+
+    pub fn active_skin_id(&self, layout_id: &str) -> Option<String> {
+        self.0
+            .get(layout_id)
+            .and_then(LayoutKeyboardSkins::active_entry)
+            .map(|entry| entry.id.clone())
+    }
+
+    pub fn remove_layout(&mut self, layout_id: &str) -> bool {
+        self.0.remove(layout_id).is_some()
+    }
+}
+
+/// One atomic mutation of a layout's skin library.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum KeyboardSkinOp {
+    Patch {
+        skin_id: String,
+        patch: serde_json::Value,
+    },
+    Select {
+        skin_id: String,
+    },
+    Create {
+        name: String,
+        #[serde(default)]
+        source_skin_id: Option<String>,
+    },
+    Rename {
+        skin_id: String,
+        name: String,
+    },
+    Delete {
+        skin_id: String,
+    },
+}
+
+fn normalize_skin_name(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let mut out = String::new();
+    for word in cleaned.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        if out.chars().count() >= MAX_KEYBOARD_SKIN_NAME_CHARS {
+            break;
+        }
+    }
+    out.chars().take(MAX_KEYBOARD_SKIN_NAME_CHARS).collect()
+}
+
+fn normalize_skin_entry_id(raw: &str) -> Option<String> {
+    let id = raw.trim().to_ascii_lowercase();
+    if id.is_empty() || id.len() > 24 {
+        return None;
+    }
+    if id == "__proto__" || id == "constructor" || id == "prototype" {
+        return None;
+    }
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    Some(id)
+}
+
+fn next_skin_id(store: &LayoutKeyboardSkins) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut salt = 0u64;
+    loop {
+        let id = format!("s_{:08x}", (nanos.wrapping_mul(0x9e37_79b9) ^ salt) & 0xffff_ffff);
+        if !store.skins.iter().any(|entry| entry.id == id) {
+            return id;
+        }
+        salt = salt.wrapping_add(1);
+    }
+}
+
+fn normalize_layout_skins(mut store: LayoutKeyboardSkins) -> Option<LayoutKeyboardSkins> {
+    let mut skins = Vec::with_capacity(store.skins.len().min(MAX_KEYBOARD_SKINS_PER_LAYOUT));
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in std::mem::take(&mut store.skins) {
+        if skins.len() >= MAX_KEYBOARD_SKINS_PER_LAYOUT {
+            break;
+        }
+        let Some(id) = normalize_skin_entry_id(&entry.id) else {
+            continue;
+        };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        skins.push(NamedKeyboardSkin {
+            id,
+            name: normalize_skin_name(&entry.name),
+            skin: normalize_keyboard_skin(entry.skin),
+        });
+    }
+    if skins.is_empty() {
+        return None;
+    }
+    let active_id = normalize_skin_entry_id(&store.active_id)
+        .filter(|id| skins.iter().any(|entry| &entry.id == id))
+        .unwrap_or_else(|| skins[0].id.clone());
+    Some(LayoutKeyboardSkins { active_id, skins })
+}
+
+/// Normalizes a whole library, dropping malformed or over-capacity entries
+/// without ever failing the settings parse.
+pub fn normalize_keyboard_skins(raw: KeyboardSkinLibrary) -> KeyboardSkinLibrary {
+    let mut layouts = BTreeMap::new();
+    for (key, store) in raw.0 {
+        if layouts.len() >= MAX_KEYBOARD_SKIN_LAYOUTS {
+            break;
+        }
+        let key = key.trim().to_string();
+        if !(is_builtin_keyboard_layout_id(&key) || is_custom_keyboard_layout_id(&key)) {
+            continue;
+        }
+        if let Some(store) = normalize_layout_skins(store) {
+            layouts.insert(key, store);
+        }
+    }
+    KeyboardSkinLibrary(layouts)
+}
+
+/// Applies one skin operation atomically to a layout's library. Callers must
+/// persist only when this returns `Ok`.
+pub fn apply_keyboard_skin_op(
+    library: &mut KeyboardSkinLibrary,
+    layout_id: &str,
+    op: &KeyboardSkinOp,
+) -> Result<(), String> {
+    let layout_id = layout_id.trim();
+    if !(is_builtin_keyboard_layout_id(layout_id) || is_custom_keyboard_layout_id(layout_id)) {
+        return Err(format!("Unknown keyboard layout: {layout_id}"));
+    }
+    let exists = library.0.contains_key(layout_id);
+    if !exists
+        && !matches!(op, KeyboardSkinOp::Delete { .. })
+        && library.0.len() >= MAX_KEYBOARD_SKIN_LAYOUTS
+    {
+        return Err("Too many keyboard layout skin libraries".to_string());
+    }
+    let layout_id = layout_id.to_string();
+    match op {
+        KeyboardSkinOp::Patch { skin_id, patch } => {
+            if !exists {
+                // The UI edits the synthesized default; materialize it only
+                // after the patch validates, so a rejected edit cannot consume
+                // a layout slot.
+                if skin_id != "default" {
+                    return Err(format!("Unknown keyboard skin: {skin_id}"));
+                }
+                let skin = merge_keyboard_skin(&KeyboardSkinSettings::default(), patch)?;
+                library.0.insert(
+                    layout_id,
+                    LayoutKeyboardSkins {
+                        active_id: "default".to_string(),
+                        skins: vec![NamedKeyboardSkin {
+                            id: "default".to_string(),
+                            name: String::new(),
+                            skin,
+                        }],
+                    },
+                );
+                return Ok(());
+            }
+            let store = library.0.get_mut(&layout_id).expect("layout exists");
+            let Some(entry) = store.skins.iter_mut().find(|entry| entry.id == *skin_id) else {
+                return Err(format!("Unknown keyboard skin: {skin_id}"));
+            };
+            entry.skin = merge_keyboard_skin(&entry.skin, patch)?;
+        }
+        KeyboardSkinOp::Select { skin_id } => {
+            if !exists {
+                // Selecting the synthesized default is a no-op, not a write.
+                if skin_id == "default" {
+                    return Ok(());
+                }
+                return Err(format!("Unknown keyboard skin: {skin_id}"));
+            }
+            let store = library.0.get_mut(&layout_id).expect("layout exists");
+            if !store.skins.iter().any(|entry| entry.id == *skin_id) {
+                return Err(format!("Unknown keyboard skin: {skin_id}"));
+            }
+            store.active_id = skin_id.clone();
+        }
+        KeyboardSkinOp::Create {
+            name,
+            source_skin_id,
+        } => {
+            let name = normalize_skin_name(name);
+            if name.is_empty() {
+                return Err("Keyboard skin name is required".to_string());
+            }
+            let source_skin = match source_skin_id {
+                Some(id) => {
+                    if !exists {
+                        if id == "default" {
+                            KeyboardSkinSettings::default()
+                        } else {
+                            return Err(format!("Unknown keyboard skin: {id}"));
+                        }
+                    } else {
+                        library.0[&layout_id]
+                            .skins
+                            .iter()
+                            .find(|entry| entry.id == *id)
+                            .map(|entry| entry.skin.clone())
+                            .ok_or_else(|| format!("Unknown keyboard skin: {id}"))?
+                    }
+                }
+                None => KeyboardSkinSettings::default(),
+            };
+            let store = library.ensure_layout(&layout_id);
+            if store.skins.len() >= MAX_KEYBOARD_SKINS_PER_LAYOUT {
+                return Err("Too many keyboard skins for this layout".to_string());
+            }
+            let id = next_skin_id(store);
+            store.skins.push(NamedKeyboardSkin {
+                id: id.clone(),
+                name,
+                skin: source_skin,
+            });
+            store.active_id = id;
+        }
+        KeyboardSkinOp::Rename { skin_id, name } => {
+            let name = normalize_skin_name(name);
+            if name.is_empty() {
+                return Err("Keyboard skin name is required".to_string());
+            }
+            if !exists {
+                if skin_id != "default" {
+                    return Err(format!("Unknown keyboard skin: {skin_id}"));
+                }
+                library
+                    .0
+                    .insert(layout_id.clone(), LayoutKeyboardSkins::default_entry());
+            }
+            let store = library.0.get_mut(&layout_id).expect("layout exists");
+            let Some(entry) = store.skins.iter_mut().find(|entry| entry.id == *skin_id) else {
+                return Err(format!("Unknown keyboard skin: {skin_id}"));
+            };
+            entry.name = name;
+        }
+        KeyboardSkinOp::Delete { skin_id } => {
+            let store = library
+                .0
+                .get_mut(&layout_id)
+                .ok_or_else(|| format!("Unknown keyboard layout: {layout_id}"))?;
+            if store.skins.len() <= 1 {
+                return Err("Cannot delete the last keyboard skin".to_string());
+            }
+            let Some(index) = store.skins.iter().position(|entry| entry.id == *skin_id) else {
+                return Err(format!("Unknown keyboard skin: {skin_id}"));
+            };
+            let was_active = store.active_id == *skin_id;
+            store.skins.remove(index);
+            if was_active {
+                store.active_id = store.skins[0].id.clone();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn default_skin_keycap() -> String {
+    "#f8f8f5".to_string()
+}
+
+fn default_skin_modifier() -> String {
+    "#efefeb".to_string()
+}
+
+fn default_skin_accent() -> String {
+    "#f4a524".to_string()
+}
+
+fn default_skin_legend() -> String {
+    "#2c2f36".to_string()
+}
+
+fn default_skin_plate() -> String {
+    "#d4d6d1".to_string()
+}
+
+fn default_skin_shell() -> String {
+    "#24262c".to_string()
+}
+
+fn default_keyboard_skin_preset() -> String {
+    "auto".to_string()
+}
+
+fn default_keyboard_case_preset() -> String {
+    "follow".to_string()
+}
+
+fn default_keycap_height() -> f64 {
+    1.0
+}
+
+const MIN_KEYCAP_HEIGHT: f64 = 0.6;
+const MAX_KEYCAP_HEIGHT: f64 = 1.6;
+const MAX_KEY_OVERRIDES: usize = 256;
+
+fn normalize_keycap_height(raw: f64) -> f64 {
+    if !raw.is_finite() {
+        return default_keycap_height();
+    }
+    ((raw.clamp(MIN_KEYCAP_HEIGHT, MAX_KEYCAP_HEIGHT) * 100.0).round()) / 100.0
+}
+
+fn normalize_case_preset(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "graphite" => "graphite".to_string(),
+        "silver" => "silver".to_string(),
+        "midnight" => "midnight".to_string(),
+        "sakura" => "sakura".to_string(),
+        "custom" => "custom".to_string(),
+        _ => "follow".to_string(),
+    }
+}
+
+fn normalize_key_id(raw: &str) -> Option<String> {
+    let id = raw.trim().to_ascii_lowercase();
+    if id.is_empty()
+        || id.len() > 24
+        || id == "__proto__"
+        || id == "constructor"
+        || id == "prototype"
+        || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    Some(id)
+}
+
+fn normalize_key_overrides(
+    raw: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (key, value) in raw {
+        if out.len() >= MAX_KEY_OVERRIDES {
+            break;
+        }
+        let Some(id) = normalize_key_id(&key) else {
+            continue;
+        };
+        let Some(hex) = parse_skin_hex(&value) else {
+            continue;
+        };
+        out.insert(id, hex);
+    }
+    out
+}
+
+pub fn parse_skin_hex(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    let candidate = value.strip_prefix('#').unwrap_or(&value);
+    if candidate.len() == 6 && candidate.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(format!("#{candidate}"))
+    } else {
+        None
+    }
+}
+
+fn normalize_skin_hex(raw: &str, fallback: &str) -> String {
+    parse_skin_hex(raw).unwrap_or_else(|| fallback.to_string())
+}
+
+/// Applies an MCP/partial patch onto the saved skin without resetting fields
+/// the caller did not supply.
+pub fn merge_keyboard_skin(
+    base: &KeyboardSkinSettings,
+    patch: &serde_json::Value,
+) -> Result<KeyboardSkinSettings, String> {
+    let object = patch
+        .as_object()
+        .ok_or_else(|| "keyboardSkin must be an object".to_string())?;
+    if let Some(key) = object.keys().find(|key| {
+        !matches!(
+            key.as_str(),
+            "preset"
+                | "custom"
+                | "casePreset"
+                | "whiteKeyboard"
+                | "keyOverrides"
+                | "keycapHeight"
+        )
+    }) {
+        return Err(format!("Unknown keyboardSkin field: {key}"));
+    }
+    let mut skin = base.clone();
+    if let Some(preset) = object.get("preset") {
+        let raw = preset
+            .as_str()
+            .ok_or_else(|| "keyboardSkin.preset must be a string".to_string())?;
+        skin.preset = match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => "auto".to_string(),
+            "mechanical" => "mechanical".to_string(),
+            "macbookblack" => "macbookBlack".to_string(),
+            "macbookwhite" => "macbookWhite".to_string(),
+            "custom" => "custom".to_string(),
+            _ => return Err(format!("Unknown keyboardSkin preset: {raw}")),
+        };
+    }
+    if let Some(case_preset) = object.get("casePreset") {
+        let raw = case_preset
+            .as_str()
+            .ok_or_else(|| "keyboardSkin.casePreset must be a string".to_string())?;
+        let normalized = normalize_case_preset(raw);
+        if normalized == "follow" && raw.trim().to_ascii_lowercase() != "follow" {
+            return Err(format!("Unknown keyboardSkin casePreset: {raw}"));
+        }
+        skin.case_preset = normalized;
+    }
+    if let Some(white) = object.get("whiteKeyboard") {
+        skin.white_keyboard = white
+            .as_bool()
+            .ok_or_else(|| "keyboardSkin.whiteKeyboard must be a boolean".to_string())?;
+    }
+    if let Some(height) = object.get("keycapHeight") {
+        let raw = height
+            .as_f64()
+            .ok_or_else(|| "keyboardSkin.keycapHeight must be a number".to_string())?;
+        skin.keycap_height = normalize_keycap_height(raw);
+    }
+    if let Some(overrides) = object.get("keyOverrides") {
+        if overrides.is_null() {
+            skin.key_overrides.clear();
+        } else {
+            let fields = overrides
+                .as_object()
+                .ok_or_else(|| "keyboardSkin.keyOverrides must be an object or null".to_string())?;
+            let mut next = skin.key_overrides.clone();
+            for (key, value) in fields {
+                let id = normalize_key_id(key)
+                    .ok_or_else(|| format!("Invalid keyboardSkin.keyOverrides id: {key}"))?;
+                if value.is_null() {
+                    next.remove(&id);
+                    continue;
+                }
+                let raw = value.as_str().ok_or_else(|| {
+                    format!("keyboardSkin.keyOverrides.{key} must be a string or null")
+                })?;
+                let hex = parse_skin_hex(raw)
+                    .ok_or_else(|| format!("Invalid keyboardSkin.keyOverrides.{key}: {raw}"))?;
+                next.insert(id, hex);
+            }
+            if next.len() > MAX_KEY_OVERRIDES {
+                return Err("Too many keyboardSkin.keyOverrides entries".to_string());
+            }
+            skin.key_overrides = next;
+        }
+    }
+    if let Some(custom) = object.get("custom") {
+        let fields = custom
+            .as_object()
+            .ok_or_else(|| "keyboardSkin.custom must be an object".to_string())?;
+        for (key, value) in fields {
+            if key == "bezel" {
+                if value.is_null() {
+                    skin.custom.bezel = None;
+                    continue;
+                }
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| "keyboardSkin.custom.bezel must be a string or null".to_string())?;
+                skin.custom.bezel = Some(
+                    parse_skin_hex(raw)
+                        .ok_or_else(|| format!("Invalid keyboardSkin.custom.bezel: {raw}"))?,
+                );
+                continue;
+            }
+            let raw = value
+                .as_str()
+                .ok_or_else(|| format!("keyboardSkin.custom.{key} must be a string"))?;
+            let hex = parse_skin_hex(raw)
+                .ok_or_else(|| format!("Invalid keyboardSkin.custom.{key}: {raw}"))?;
+            match key.as_str() {
+                "keycap" => skin.custom.keycap = hex,
+                "modifier" => skin.custom.modifier = hex,
+                "accent" => skin.custom.accent = hex,
+                "legend" => skin.custom.legend = hex,
+                "plate" => skin.custom.plate = hex,
+                "shell" => skin.custom.shell = hex,
+                _ => return Err(format!("Unknown keyboardSkin.custom field: {key}")),
+            }
+        }
+    }
+    Ok(normalize_keyboard_skin(skin))
+}
+
+pub fn normalize_keyboard_skin(mut skin: KeyboardSkinSettings) -> KeyboardSkinSettings {
+    skin.preset = match skin.preset.trim().to_ascii_lowercase().as_str() {
+        "mechanical" => "mechanical".to_string(),
+        "macbookblack" => "macbookBlack".to_string(),
+        "macbookwhite" => "macbookWhite".to_string(),
+        "custom" => "custom".to_string(),
+        _ => "auto".to_string(),
+    };
+    let defaults = KeyboardSkinCustom::default();
+    skin.custom.keycap = normalize_skin_hex(&skin.custom.keycap, &defaults.keycap);
+    skin.custom.modifier = normalize_skin_hex(&skin.custom.modifier, &defaults.modifier);
+    skin.custom.accent = normalize_skin_hex(&skin.custom.accent, &defaults.accent);
+    skin.custom.legend = normalize_skin_hex(&skin.custom.legend, &defaults.legend);
+    skin.custom.plate = normalize_skin_hex(&skin.custom.plate, &defaults.plate);
+    skin.custom.shell = normalize_skin_hex(&skin.custom.shell, &defaults.shell);
+    skin.custom.bezel = skin
+        .custom
+        .bezel
+        .as_deref()
+        .and_then(parse_skin_hex);
+    skin.case_preset = normalize_case_preset(&skin.case_preset);
+    skin.key_overrides = normalize_key_overrides(std::mem::take(&mut skin.key_overrides));
+    skin.keycap_height = normalize_keycap_height(skin.keycap_height);
+    skin
+}
+
+fn keyboard_skin_from_value(value: Option<&serde_json::Value>) -> KeyboardSkinSettings {
+    let mut skin = KeyboardSkinSettings::default();
+    if let Some(object) = value.and_then(|raw| raw.as_object()) {
+        if let Some(preset) = object.get("preset").and_then(|raw| raw.as_str()) {
+            skin.preset = preset.to_string();
+        }
+        if let Some(case_preset) = object.get("casePreset").and_then(|raw| raw.as_str()) {
+            skin.case_preset = case_preset.to_string();
+        }
+        if let Some(white) = object.get("whiteKeyboard").and_then(|raw| raw.as_bool()) {
+            skin.white_keyboard = white;
+        }
+        if let Some(height) = object.get("keycapHeight").and_then(|raw| raw.as_f64()) {
+            skin.keycap_height = height;
+        }
+        if let Some(overrides) = object.get("keyOverrides").and_then(|raw| raw.as_object()) {
+            let mut map = BTreeMap::new();
+            for (key, value) in overrides {
+                if let Some(raw) = value.as_str() {
+                    map.insert(key.clone(), raw.to_string());
+                }
+            }
+            skin.key_overrides = map;
+        }
+        if let Some(custom) = object.get("custom").and_then(|raw| raw.as_object()) {
+            let defaults = KeyboardSkinCustom::default();
+            let read = |key: &str, fallback: &str| {
+                custom
+                    .get(key)
+                    .and_then(|raw| raw.as_str())
+                    .and_then(parse_skin_hex)
+                    .unwrap_or_else(|| fallback.to_string())
+            };
+            skin.custom = KeyboardSkinCustom {
+                keycap: read("keycap", &defaults.keycap),
+                modifier: read("modifier", &defaults.modifier),
+                accent: read("accent", &defaults.accent),
+                legend: read("legend", &defaults.legend),
+                plate: read("plate", &defaults.plate),
+                shell: read("shell", &defaults.shell),
+                bezel: custom
+                    .get("bezel")
+                    .and_then(|raw| raw.as_str())
+                    .and_then(parse_skin_hex),
+            };
+        }
+    }
+    normalize_keyboard_skin(skin)
+}
+
+fn deserialize_keyboard_skin<'de, D>(deserializer: D) -> Result<KeyboardSkinSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(keyboard_skin_from_value(value.as_ref()))
+}
+
+fn deserialize_keyboard_skins<'de, D>(
+    deserializer: D,
+) -> Result<KeyboardSkinLibrary, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let mut layouts = BTreeMap::new();
+    if let Some(object) = value.as_ref().and_then(|raw| raw.as_object()) {
+        for (key, raw) in object {
+            // Read each layout entry and each skin leniently so one malformed
+            // name/id cannot discard a whole saved library.
+            let Some(store) = raw.as_object() else {
+                continue;
+            };
+            let active_id = store
+                .get("activeId")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mut skins = Vec::new();
+            if let Some(items) = store.get("skins").and_then(|value| value.as_array()) {
+                for item in items {
+                    let Some(item) = item.as_object() else {
+                        continue;
+                    };
+                    let id = item
+                        .get("id")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let name = item
+                        .get("name")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    skins.push(NamedKeyboardSkin {
+                        id,
+                        name,
+                        skin: keyboard_skin_from_value(item.get("skin")),
+                    });
+                }
+            }
+            layouts.insert(key.clone(), LayoutKeyboardSkins { active_id, skins });
+        }
+    }
+    Ok(normalize_keyboard_skins(KeyboardSkinLibrary(layouts)))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct CatNameTagEntry {
     #[serde(default)]
     pub hidden: bool,
@@ -502,12 +1268,28 @@ pub fn default_keyboard_layout() -> String {
     }
 }
 
+/// Built-in layout ids. Kept as data so preset lookups never branch per preset.
+pub const BUILTIN_KEYBOARD_LAYOUTS: [&str; 4] = ["65", "98", "108", "macbook"];
+
+pub fn is_builtin_keyboard_layout_id(raw: &str) -> bool {
+    BUILTIN_KEYBOARD_LAYOUTS.contains(&raw)
+}
+
+pub fn is_custom_keyboard_layout_id(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() == 10
+        && bytes.starts_with(b"u_")
+        && bytes[2..]
+            .iter()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 pub fn normalize_keyboard_layout(raw: &str) -> String {
-    match raw.trim() {
-        "108" => "108".to_string(),
-        "98" => "98".to_string(),
-        "macbook" => "macbook".to_string(),
-        _ => "65".to_string(),
+    let trimmed = raw.trim();
+    if is_builtin_keyboard_layout_id(trimmed) || is_custom_keyboard_layout_id(trimmed) {
+        trimmed.to_string()
+    } else {
+        "65".to_string()
     }
 }
 
@@ -619,8 +1401,8 @@ pub struct AppSettings {
     pub keyboard_layout: String,
     #[serde(default)]
     pub trackpad_enabled: bool,
-    #[serde(default)]
-    pub white_keyboard: bool,
+    #[serde(default, deserialize_with = "deserialize_keyboard_skins")]
+    pub keyboard_skins: KeyboardSkinLibrary,
     #[serde(default = "default_keyboard_orientation")]
     pub keyboard_orientation: String,
     #[serde(default = "default_privacy_password_guard")]
@@ -699,7 +1481,7 @@ impl Default for AppSettings {
             mcp_port: default_mcp_port(),
             keyboard_layout: default_keyboard_layout(),
             trackpad_enabled: false,
-            white_keyboard: false,
+            keyboard_skins: KeyboardSkinLibrary::default(),
             keyboard_orientation: default_keyboard_orientation(),
             privacy_password_guard: default_privacy_password_guard(),
             tail_key_mode: default_tail_key_mode(),
@@ -755,6 +1537,17 @@ pub fn config_path() -> PathBuf {
     app_data_dir().join("settings.json")
 }
 
+fn reconcile_stale_custom_layout(parsed: &mut AppSettings, readable_ids: Option<Vec<String>>) {
+    let Some(ids) = readable_ids else {
+        return;
+    };
+    if is_custom_keyboard_layout_id(&parsed.keyboard_layout)
+        && !ids.iter().any(|id| id == &parsed.keyboard_layout)
+    {
+        parsed.keyboard_layout = "65".to_string();
+    }
+}
+
 pub fn load_settings() -> AppSettings {
     let path = config_path();
     if let Ok(content) = fs::read_to_string(&path) {
@@ -772,6 +1565,20 @@ pub fn load_settings() -> AppSettings {
             parsed.opacity = normalize_opacity(parsed.opacity);
             parsed.sound_volume = normalize_sound_volume(parsed.sound_volume);
             parsed.keyboard_layout = normalize_keyboard_layout(&parsed.keyboard_layout);
+            parsed.keyboard_skins = normalize_keyboard_skins(parsed.keyboard_skins);
+            // Heal a stale custom layout selection left by a partial deletion.
+            // The saved skin library is intentionally kept: a restored or
+            // re-added layout must recover its skins, and an unused entry is
+            // harmless. Missing/unreadable layout files are never treated as
+            // proof that the layout is gone.
+            if is_custom_keyboard_layout_id(&parsed.keyboard_layout)
+                && crate::layouts::custom_layouts_enabled()
+            {
+                reconcile_stale_custom_layout(
+                    &mut parsed,
+                    crate::layouts::layout_ids_if_readable(),
+                );
+            }
             parsed.tail_key_mode = normalize_tail_key_mode(&parsed.tail_key_mode);
             parsed.tail_key_ids = normalize_tail_key_ids(&parsed.tail_key_ids);
             parsed.render_mode = normalize_render_mode(&parsed.render_mode);
@@ -794,6 +1601,16 @@ pub fn load_settings() -> AppSettings {
 
 pub fn save_settings(settings: &AppSettings) {
     let _ = try_save_settings(settings);
+}
+
+static SETTINGS_IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Serializes read-modify-write cycles that touch settings.json across the
+/// desktop app state and the in-process MCP server.
+pub fn settings_io_lock() -> std::sync::MutexGuard<'static, ()> {
+    SETTINGS_IO_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub fn try_save_settings(settings: &AppSettings) -> std::io::Result<()> {
@@ -1460,5 +2277,507 @@ mod tests {
         assert!(!legacy.hidden);
         assert_eq!(back.cat_name_tags.get("black").unwrap().name, "Kuro");
         assert_eq!(back.cat_name_tags.get("ragdoll").unwrap().material, "rose");
+    }
+
+    #[test]
+    fn keyboard_skin_defaults_tolerates_malformed_data_and_round_trips() {
+        let legacy = r#"{
+            "x": null,
+            "y": null,
+            "scale": 1.0,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "autostart": false
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
+        assert!(parsed.keyboard_skins.0.is_empty());
+        let skin = parsed.keyboard_skins.active_skin("65");
+        assert_eq!(skin.preset, "auto");
+        assert_eq!(skin.custom.keycap, "#f8f8f5");
+        assert_eq!(skin.case_preset, "follow");
+        assert!(skin.key_overrides.is_empty());
+        assert_eq!(skin.keycap_height, 1.0);
+
+        let malformed = r#"{
+            "x": null,
+            "y": null,
+            "scale": 1.0,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "autostart": false,
+            "keyboardSkin": {"preset": "mechanical"},
+            "keyboardSkins": "not-an-object"
+        }"#;
+        let parsed: AppSettings =
+            serde_json::from_str(malformed).expect("malformed skin data must not reset settings");
+        assert_eq!(parsed.scale, 1.0);
+        assert!(parsed.keyboard_skins.0.is_empty());
+
+        let partial = r#"{
+            "x": null,
+            "y": null,
+            "scale": 1.0,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "autostart": false,
+            "keyboardSkins": {
+                "65": {
+                    "activeId": "default",
+                    "skins": [
+                        {"id": "default", "name": "", "skin": {"preset": "CUSTOM", "custom": {"keycap": "ABCDEF", "legend": "bad"}}}
+                    ]
+                }
+            }
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(partial).expect("partial skin should parse");
+        let skin = parsed.keyboard_skins.active_skin("65");
+        assert_eq!(skin.preset, "custom");
+        assert_eq!(skin.custom.keycap, "#abcdef");
+        assert_eq!(skin.custom.legend, "#2c2f36");
+
+        let rich = r##"{
+            "x": null,
+            "y": null,
+            "scale": 1.0,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "autostart": false,
+            "keyboardSkins": {
+                "65": {
+                    "activeId": "default",
+                    "skins": [
+                        {"id": "default", "name": "", "skin": {
+                            "casePreset": "silver",
+                            "keycapHeight": 1.3,
+                            "keyOverrides": {"w": "#ABCDEF", "bad id": "#112233"},
+                            "custom": {"bezel": null}
+                        }}
+                    ]
+                }
+            }
+        }"##;
+        let parsed: AppSettings = serde_json::from_str(rich).expect("rich skin should parse");
+        let skin = parsed.keyboard_skins.active_skin("65");
+        assert_eq!(skin.case_preset, "silver");
+        assert_eq!(skin.keycap_height, 1.3);
+        assert_eq!(skin.key_overrides.get("w").map(String::as_str), Some("#abcdef"));
+        assert_eq!(skin.key_overrides.len(), 1);
+        assert_eq!(skin.custom.bezel, None);
+
+        let saved = serde_json::to_value(&AppSettings::default()).unwrap();
+        assert_eq!(
+            saved["keyboardSkins"].as_object().map(|object| object.len()),
+            Some(0)
+        );
+        assert!(saved.get("keyboardSkin").is_none());
+    }
+
+    #[test]
+    fn keyboard_skin_library_ops_are_isolated_and_bounded() {
+        let mut library = KeyboardSkinLibrary::default();
+        // A layout with only the synthesized default must still accept a rename.
+        apply_keyboard_skin_op(
+            &mut library,
+            "108",
+            &KeyboardSkinOp::Rename {
+                skin_id: "default".to_string(),
+                name: "Named first".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(library.0["108"].skins[0].name, "Named first");
+
+        apply_keyboard_skin_op(
+            &mut library,
+            "65",
+            &KeyboardSkinOp::Patch {
+                skin_id: "default".to_string(),
+                patch: serde_json::json!({"preset": "mechanical"}),
+            },
+        )
+        .unwrap();
+        assert_eq!(library.active_skin("65").preset, "mechanical");
+        assert_eq!(library.active_skin("98").preset, "auto");
+
+        apply_keyboard_skin_op(
+            &mut library,
+            "65",
+            &KeyboardSkinOp::Create {
+                name: "  Night  ".to_string(),
+                source_skin_id: Some("default".to_string()),
+            },
+        )
+        .unwrap();
+        let store = library.0.get("65").unwrap();
+        assert_eq!(store.skins.len(), 2);
+        let created_id = store.active_id.clone();
+        let created = store
+            .skins
+            .iter()
+            .find(|entry| entry.id == created_id)
+            .unwrap();
+        assert_eq!(created.name, "Night");
+        assert_eq!(created.skin.preset, "mechanical");
+
+        apply_keyboard_skin_op(
+            &mut library,
+            "65",
+            &KeyboardSkinOp::Rename {
+                skin_id: created_id.clone(),
+                name: "Midnight".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(library.0["65"].skins[1].name, "Midnight");
+
+        apply_keyboard_skin_op(
+            &mut library,
+            "65",
+            &KeyboardSkinOp::Select {
+                skin_id: "default".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(library.0["65"].active_id, "default");
+
+        apply_keyboard_skin_op(
+            &mut library,
+            "65",
+            &KeyboardSkinOp::Delete {
+                skin_id: created_id.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(library.0["65"].skins.len(), 1);
+        assert!(apply_keyboard_skin_op(
+            &mut library,
+            "65",
+            &KeyboardSkinOp::Delete {
+                skin_id: "default".to_string(),
+            },
+        )
+        .is_err());
+        assert!(apply_keyboard_skin_op(
+            &mut library,
+            "65",
+            &KeyboardSkinOp::Create {
+                name: "Broken source".to_string(),
+                source_skin_id: Some("missing".to_string()),
+            },
+        )
+        .is_err());
+
+        for index in 0..(MAX_KEYBOARD_SKINS_PER_LAYOUT - 1) {
+            apply_keyboard_skin_op(
+                &mut library,
+                "98",
+                &KeyboardSkinOp::Create {
+                    name: format!("Skin {index}"),
+                    source_skin_id: None,
+                },
+            )
+            .unwrap();
+        }
+        assert!(apply_keyboard_skin_op(
+            &mut library,
+            "98",
+            &KeyboardSkinOp::Create {
+                name: "Overflow".to_string(),
+                source_skin_id: None,
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn keyboard_skin_library_drops_bad_entries_and_falls_back() {
+        let raw = KeyboardSkinLibrary(
+            [
+                (
+                    "not-a-layout".to_string(),
+                    LayoutKeyboardSkins::default_entry(),
+                ),
+                (
+                    "u_ab12cd34".to_string(),
+                    LayoutKeyboardSkins {
+                        active_id: "missing".to_string(),
+                        skins: vec![
+                            NamedKeyboardSkin {
+                                id: "dup".to_string(),
+                                name: "One".to_string(),
+                                skin: KeyboardSkinSettings::default(),
+                            },
+                            NamedKeyboardSkin {
+                                id: "dup".to_string(),
+                                name: "Two".to_string(),
+                                skin: KeyboardSkinSettings::default(),
+                            },
+                            NamedKeyboardSkin {
+                                id: "bad id".to_string(),
+                                name: "Bad".to_string(),
+                                skin: KeyboardSkinSettings::default(),
+                            },
+                        ],
+                    },
+                ),
+                (
+                    "65".to_string(),
+                    LayoutKeyboardSkins {
+                        active_id: String::new(),
+                        skins: Vec::new(),
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let normalized = normalize_keyboard_skins(raw);
+        assert!(!normalized.0.contains_key("not-a-layout"));
+        assert!(!normalized.0.contains_key("65"));
+        let custom = &normalized.0["u_ab12cd34"];
+        assert_eq!(custom.skins.len(), 1);
+        assert_eq!(custom.skins[0].id, "dup");
+        assert_eq!(custom.skins[0].name, "One");
+        assert_eq!(custom.active_id, "dup");
+    }
+
+    #[test]
+    fn keyboard_skin_partial_merge_preserves_other_fields() {
+        let base = KeyboardSkinSettings {
+            preset: "custom".to_string(),
+            custom: KeyboardSkinCustom {
+                keycap: "#112233".to_string(),
+                modifier: "#223344".to_string(),
+                accent: "#334455".to_string(),
+                legend: "#445566".to_string(),
+                plate: "#556677".to_string(),
+                shell: "#667788".to_string(),
+                bezel: None,
+            },
+            case_preset: "follow".to_string(),
+            white_keyboard: false,
+            key_overrides: BTreeMap::new(),
+            keycap_height: 1.0,
+        };
+
+        let preset_only =
+            merge_keyboard_skin(&base, &serde_json::json!({"preset": "mechanical"})).unwrap();
+        assert_eq!(preset_only.preset, "mechanical");
+        assert_eq!(preset_only.custom.keycap, "#112233");
+        assert_eq!(preset_only.custom.shell, "#667788");
+
+        let white =
+            merge_keyboard_skin(&base, &serde_json::json!({"whiteKeyboard": true})).unwrap();
+        assert!(white.white_keyboard);
+        assert_eq!(white.preset, "custom");
+
+        let one_colour = merge_keyboard_skin(
+            &base,
+            &serde_json::json!({"custom": {"keycap": "#ABCDEF"}}),
+        )
+        .unwrap();
+        assert_eq!(one_colour.preset, "custom");
+        assert_eq!(one_colour.custom.keycap, "#abcdef");
+        assert_eq!(one_colour.custom.legend, "#445566");
+
+        assert!(merge_keyboard_skin(&base, &serde_json::json!({"preset": "bogus"})).is_err());
+        assert!(merge_keyboard_skin(&base, &serde_json::json!({"whiteKeyboard": "yes"})).is_err());
+        assert!(merge_keyboard_skin(&base, &serde_json::json!({"custom": {"keycap": "no"}})).is_err());
+        assert!(merge_keyboard_skin(&base, &serde_json::json!({"custom": {"keyCap": "#112233"}})).is_err());
+        assert!(merge_keyboard_skin(&base, &serde_json::json!({"Preset": "custom"})).is_err());
+        assert!(merge_keyboard_skin(&base, &serde_json::json!("nope")).is_err());
+    }
+
+    #[test]
+    fn keyboard_skin_case_overrides_height_and_clears() {
+        let mut base = KeyboardSkinSettings::default();
+        base.key_overrides.insert("w".to_string(), "#111111".to_string());
+        let merged = merge_keyboard_skin(
+            &base,
+            &serde_json::json!({
+                "casePreset": "silver",
+                "keycapHeight": 1.4,
+                "keyOverrides": {"a": "#ABCDEF", "w": null},
+                "custom": {"bezel": "#123456"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(merged.case_preset, "silver");
+        assert_eq!(merged.keycap_height, 1.4);
+        assert_eq!(merged.key_overrides.get("a").map(String::as_str), Some("#abcdef"));
+        assert!(!merged.key_overrides.contains_key("w"));
+        assert_eq!(merged.custom.bezel.as_deref(), Some("#123456"));
+
+        assert!(merge_keyboard_skin(&merged, &serde_json::json!({"keyOverrides": null}))
+            .unwrap()
+            .key_overrides
+            .is_empty());
+        assert_eq!(
+            merge_keyboard_skin(&merged, &serde_json::json!({"custom": {"bezel": null}}))
+                .unwrap()
+                .custom
+                .bezel,
+            None
+        );
+        assert_eq!(
+            merge_keyboard_skin(&merged, &serde_json::json!({"keycapHeight": 9}))
+                .unwrap()
+                .keycap_height,
+            1.6
+        );
+        assert!(merge_keyboard_skin(&merged, &serde_json::json!({"casePreset": "bogus"})).is_err());
+        assert!(
+            merge_keyboard_skin(&merged, &serde_json::json!({"keyOverrides": {"bad id": "#111111"}}))
+                .is_err()
+        );
+        assert!(
+            merge_keyboard_skin(&merged, &serde_json::json!({"keyOverrides": {"a": "no"}})).is_err()
+        );
+
+        let mut full = KeyboardSkinSettings::default();
+        for i in 0..MAX_KEY_OVERRIDES {
+            full.key_overrides
+                .insert(format!("k{i}"), "#111111".to_string());
+        }
+        let replaced = merge_keyboard_skin(
+            &full,
+            &serde_json::json!({"keyOverrides": {"k0": "#222222"}}),
+        )
+        .unwrap();
+        assert_eq!(replaced.key_overrides.get("k0").map(String::as_str), Some("#222222"));
+        assert_eq!(replaced.key_overrides.len(), MAX_KEY_OVERRIDES);
+        let swapped = merge_keyboard_skin(
+            &full,
+            &serde_json::json!({"keyOverrides": {"extra": "#333333", "k0": null}}),
+        )
+        .unwrap();
+        assert_eq!(swapped.key_overrides.get("extra").map(String::as_str), Some("#333333"));
+        assert!(!swapped.key_overrides.contains_key("k0"));
+        assert_eq!(swapped.key_overrides.len(), MAX_KEY_OVERRIDES);
+        assert!(merge_keyboard_skin(
+            &full,
+            &serde_json::json!({"keyOverrides": {"extra": "#333333"}}),
+        )
+        .is_err());
+    }
+}
+
+#[cfg(test)]
+mod keyboard_skin_library_parse_tests {
+    use super::*;
+
+    #[test]
+    fn malformed_skin_fields_keep_the_rest_of_the_library() {
+        let raw = r#"{
+            "x": null,
+            "y": null,
+            "scale": 1.0,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "autostart": false,
+            "keyboardSkins": {
+                "65": {
+                    "activeId": null,
+                    "skins": [
+                        {"id": "first", "name": null, "skin": {"preset": null, "keycapHeight": "huge"}},
+                        {"id": null, "name": "nameless", "skin": {}},
+                        "not-an-object"
+                    ]
+                }
+            }
+        }"#;
+        let parsed: AppSettings =
+            serde_json::from_str(raw).expect("lenient library parse must not fail settings");
+        let store = &parsed.keyboard_skins.0["65"];
+        assert_eq!(store.active_id, "first");
+        assert_eq!(store.skins.len(), 1);
+        assert_eq!(store.skins[0].id, "first");
+        assert_eq!(store.skins[0].name, "");
+        assert_eq!(store.skins[0].skin.preset, "auto");
+        assert_eq!(store.skins[0].skin.keycap_height, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod keyboard_skin_atomic_tests {
+    use super::*;
+
+    #[test]
+    fn rejected_ops_do_not_materialize_a_layout_library() {
+        let mut library = KeyboardSkinLibrary::default();
+        assert!(apply_keyboard_skin_op(
+            &mut library,
+            "65",
+            &KeyboardSkinOp::Patch {
+                skin_id: "default".to_string(),
+                patch: serde_json::json!({"preset": "bogus"}),
+            },
+        )
+        .is_err());
+        assert!(!library.0.contains_key("65"));
+        assert!(apply_keyboard_skin_op(
+            &mut library,
+            "65",
+            &KeyboardSkinOp::Select {
+                skin_id: "other".to_string(),
+            },
+        )
+        .is_err());
+        assert!(!library.0.contains_key("65"));
+        apply_keyboard_skin_op(
+            &mut library,
+            "65",
+            &KeyboardSkinOp::Select {
+                skin_id: "default".to_string(),
+            },
+        )
+        .unwrap();
+        assert!(!library.0.contains_key("65"));
+    }
+}
+
+#[cfg(test)]
+mod keyboard_skin_reconcile_tests {
+    use super::*;
+
+    fn custom_settings() -> AppSettings {
+        let mut settings = AppSettings::default();
+        settings.keyboard_layout = "u_ab12cd34".to_string();
+        apply_keyboard_skin_op(
+            &mut settings.keyboard_skins,
+            "u_ab12cd34",
+            &KeyboardSkinOp::Patch {
+                skin_id: "default".to_string(),
+                patch: serde_json::json!({"preset": "custom"}),
+            },
+        )
+        .unwrap();
+        settings
+    }
+
+    #[test]
+    fn missing_layout_file_keeps_the_stored_selection_and_skins() {
+        let mut settings = custom_settings();
+        reconcile_stale_custom_layout(&mut settings, None);
+        assert_eq!(settings.keyboard_layout, "u_ab12cd34");
+        assert!(settings.keyboard_skins.0.contains_key("u_ab12cd34"));
+    }
+
+    #[test]
+    fn readable_file_without_the_layout_switches_to_65_but_keeps_skins() {
+        let mut settings = custom_settings();
+        reconcile_stale_custom_layout(&mut settings, Some(vec!["65".to_string()]));
+        assert_eq!(settings.keyboard_layout, "65");
+        assert!(settings.keyboard_skins.0.contains_key("u_ab12cd34"));
     }
 }

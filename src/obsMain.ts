@@ -13,6 +13,7 @@ import {
 } from './agentCompanion';
 import { applyPetInteraction, type PetInteractionEvent } from './petInteraction';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
+import { activeKeyboardSkin, type KeyboardSkinLibrary } from './keyboardSkin';
 import {
   buildNameTagConfigForCat,
   isNameTagMaterial,
@@ -21,7 +22,13 @@ import {
   type CatNameTagMap,
   type NameTagMaterial,
 } from './catNameTag';
-import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } from './keyboardLayout';
+import {
+  getKeyboardLayout,
+  isKeyboardLayoutId,
+  resolveLayoutKey,
+  type KeyboardLayoutId,
+} from './keyboardLayout';
+import { applyLayoutsFile } from './layoutStore';
 import { onLocaleLoaded, setActiveLocale } from './i18n';
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
 import type { GamepadInputState } from './keyboard3d';
@@ -51,7 +58,7 @@ interface ObsAppSettings {
   laoWuHandover?: boolean;
   keyboardLayout?: KeyboardLayoutId;
   trackpadEnabled?: boolean;
-  whiteKeyboard?: boolean;
+  keyboardSkins?: KeyboardSkinLibrary;
   keyboardOrientation?: KeyboardOrientation;
   tailKeyMode?: TailKeyMode;
   tailKeyIds?: string[];
@@ -79,6 +86,7 @@ interface ObsStateSnapshot {
   settings?: ObsAppSettings;
   resolvedLocale?: string;
   cats?: CatSkinConfig[];
+  layouts?: unknown;
   privacy?: boolean;
   gameActive?: boolean;
   tabletActive?: boolean;
@@ -122,7 +130,7 @@ function syncObsAgentBubbleLayout(): void {
     stageHeight: stageH,
     peekEdge: peek,
     is3D: Boolean(active3d && engine3d),
-    keyboardLayout: overrideLayout || normalizeKeyboardLayout(currentSettings.keyboardLayout),
+    keyboardLayout: overrideLayout || resolveLayoutKey(currentSettings.keyboardLayout),
     headphonesOn: computeObsHeadphonesOn(activeCat),
     catBreed: breedId,
   });
@@ -423,7 +431,11 @@ function syncObs3D(
     if (!currentSettings.trackpadEnabled) lastPadPoints = [];
     engine3d.setTrackpad(currentSettings.trackpadEnabled === true);
     engine3d.onTrackpad(lastPadPoints);
-    engine3d.setKeyboardConfig(layout, orient, currentSettings.whiteKeyboard === true);
+    const skin = activeKeyboardSkin(
+      currentSettings.keyboardSkins,
+      getKeyboardLayout(overrideLayout ?? currentSettings.keyboardLayout ?? '65').baseId,
+    );
+    engine3d.setKeyboardConfig(layout, orient, skin, skin.whiteKeyboard);
     engine3d.setTailKeyConfig(tailMode, tailIds);
     engine3d.setRenderScale(overrideScale ?? 1.0);
     engine3d.setPrivacyMode(privacyActive);
@@ -461,7 +473,7 @@ function applyState(): void {
   const breedId = overrideBreed || currentSettings.catBreed || 'black';
   const activeCat = catList.find((c) => c.id === breedId) ?? catList[0];
   const layout: KeyboardLayoutId =
-    overrideLayout || normalizeKeyboardLayout(currentSettings.keyboardLayout);
+    overrideLayout || resolveLayoutKey(currentSettings.keyboardLayout);
   const orient: KeyboardOrientation =
     overrideOrient || (currentSettings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat');
   const tailMode: TailKeyMode =
@@ -537,7 +549,11 @@ function applyState(): void {
   if (!currentSettings.trackpadEnabled) lastPadPoints = [];
   engine.setTrackpad(currentSettings.trackpadEnabled === true);
   engine.onTrackpad(lastPadPoints);
-  engine.setKeyboardConfig(layout, orient, currentSettings.whiteKeyboard === true);
+  const skin = activeKeyboardSkin(
+    currentSettings.keyboardSkins,
+    getKeyboardLayout(overrideLayout ?? currentSettings.keyboardLayout ?? '65').baseId,
+  );
+  engine.setKeyboardConfig(layout, orient, skin, skin.whiteKeyboard);
   engine.setTailKeyConfig(tailMode, tailIds);
   engine.setRenderScale(overrideScale ?? 1.0);
   engine.setGameActive(gameActive || gpuEcoActive);
@@ -616,6 +632,7 @@ async function connectTauriLive(): Promise<void> {
       loadedTabletActive,
       loadedGamepadActive,
       loadedResolvedLocale,
+      loadedLayouts,
     ] = await Promise.all([
       invoke<ObsAppSettings & Record<string, unknown>>('get_settings'),
       invoke<CatSkinConfig[]>('get_cats'),
@@ -623,7 +640,10 @@ async function connectTauriLive(): Promise<void> {
       invoke<boolean>('get_tablet_active').catch(() => false),
       invoke<boolean>('get_gamepad_active').catch(() => false),
       invoke<string>('get_resolved_locale').catch(() => null),
+      invoke<unknown>('get_keyboard_layouts').catch(() => null),
     ]);
+
+    if (loadedLayouts) applyLayoutsFile(loadedLayouts);
 
     if (typeof loadedResolvedLocale === 'string' && loadedResolvedLocale.trim()) {
       resolvedObsLocale = loadedResolvedLocale.trim();
@@ -651,6 +671,10 @@ async function connectTauriLive(): Promise<void> {
     await Promise.all([
       listen<InputEvent>('kuro-input', (ev) => {
         if (ev.payload) handleInput(ev.payload);
+      }),
+      listen<unknown>('kuro-layouts', (ev) => {
+        applyLayoutsFile(ev.payload);
+        applyState();
       }),
       listen<ObsAppSettings & Record<string, unknown>>('kuro-settings', (ev) => {
         if (!ev.payload || typeof ev.payload !== 'object') return;
@@ -763,6 +787,7 @@ function connectStream(): void {
   es.addEventListener('state', (ev) => {
     try {
       const snap = JSON.parse((ev as MessageEvent).data) as ObsStateSnapshot;
+      if (snap.layouts) applyLayoutsFile(snap.layouts);
       if (Array.isArray(snap.cats) && snap.cats.length > 0) {
         catList = snap.cats;
       }
@@ -794,6 +819,13 @@ function connectStream(): void {
         engine3d?.setPrivacyMode(privacyActive);
         obsAgentCompanion.setPrivacyMode(privacyActive);
       }
+    } catch {}
+  });
+
+  es.addEventListener('layouts', (ev) => {
+    try {
+      applyLayoutsFile(JSON.parse((ev as MessageEvent).data));
+      applyState();
     } catch {}
   });
 

@@ -11,6 +11,8 @@ import {
 } from './tailKeyTypes';
 import type { KuroCatEngine, PeekEdge } from './catEngine';
 import { catAudio } from './audio';
+import { applyLayoutsFile, clearLayoutPreviews, previewCustomLayout } from './layoutStore';
+import type { CustomLayoutV1 } from './customLayout';
 import {
   AgentCompanionController,
   computeAgentBubbleAnchor,
@@ -18,6 +20,25 @@ import {
 } from './agentCompanion';
 import { applyPetInteraction, type PetInteractionEvent } from './petInteraction';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
+import {
+  activeKeyboardSkin,
+  activeKeyboardSkinEntry,
+  isKeyboardSkinPreset,
+  whiteKeyboardForPreset,
+  withKeyboardSkinPatch,
+  type KeyboardSkinLibrary,
+  type KeyboardSkinOp,
+  type KeyboardSkinPatch,
+  type KeyboardSkinSettings,
+} from './keyboardSkin';
+import {
+  replayPendingSettings,
+  mergeConfirmedGeneric,
+  mergeConfirmedSkin,
+  shouldAcceptRecovery,
+  shouldAdoptFullReply,
+  type PendingSkinPatch,
+} from './settingsQueue';
 import {
   buildNameTagConfigForCat,
   isNameTagMaterial,
@@ -28,13 +49,13 @@ import {
 } from './catNameTag';
 import {
   getKeyboardLayout,
-  isKeyboardLayoutId,
-  normalizeKeyboardLayout,
   resolveKeyByVk,
+  resolveLayoutKey,
   type KeyboardLayoutDef,
   type KeyboardLayoutId,
   type KeySpec,
 } from './keyboardLayout';
+import { renderLayoutSelect } from './layoutOptions';
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
 import type { HandoverStageGeometry, HandoverStageHost } from './handoverStage';
 import { TREAT_FLAVORS, type TreatFlavor, type TreatStatusSnapshot } from './treatTypes';
@@ -77,7 +98,7 @@ interface AppSettings {
   mcpPort: number;
   keyboardLayout: KeyboardLayoutId;
   trackpadEnabled?: boolean;
-  whiteKeyboard?: boolean;
+  keyboardSkins?: KeyboardSkinLibrary;
   keyboardOrientation: KeyboardOrientation;
   privacyPasswordGuard: boolean;
   tailKeyMode: TailKeyMode;
@@ -205,7 +226,7 @@ let settings: AppSettings = {
   mcpPort: 27420,
   keyboardLayout: isMacPlatform() ? 'macbook' : '65',
   trackpadEnabled: false,
-  whiteKeyboard: false,
+  keyboardSkins: {},
   keyboardOrientation: 'cat',
   privacyPasswordGuard: true,
   tailKeyMode: 'smart',
@@ -237,7 +258,14 @@ let canvas3dContextMenuListener: ((e: MouseEvent) => void) | null = null;
 let canvas3dDblClickListener: (() => void) | null = null;
 let canvas3dDirty = false;
 let settingsPatchSeq = 0;
+let settingsPatchChain: Promise<void> = Promise.resolve();
+let pendingSettingsPatches: Array<Partial<AppSettings>> = [];
+let pendingSkinPatches: PendingSkinPatch[] = [];
+let confirmedSettings: AppSettings | null = null;
+let confirmedEpoch = 0;
+let layoutPreviewDraft: { key: string; layout: CustomLayoutV1 } | null = null;
 let menuEl: HTMLDivElement | null = null;
+let kbLayoutSelectEl: HTMLSelectElement | null = null;
 let breedPillsEl: HTMLDivElement | null = null;
 let scaleSliderEl: HTMLInputElement | null = null;
 let scaleValueEl: HTMLButtonElement | null = null;
@@ -279,6 +307,7 @@ async function ensureInlineContextMenuMounted(): Promise<HTMLDivElement | null> 
     await import('./style.css');
     document.body.appendChild(tpl.content.cloneNode(true));
     menuEl = document.getElementById('context-menu') as HTMLDivElement | null;
+    kbLayoutSelectEl = document.getElementById('kb-layout-select') as HTMLSelectElement | null;
     breedPillsEl = document.getElementById('breed-pills') as HTMLDivElement | null;
     scaleSliderEl = document.getElementById('scale-slider') as HTMLInputElement | null;
     scaleValueEl = document.getElementById('scale-value') as HTMLButtonElement | null;
@@ -888,6 +917,7 @@ function bindCanvas3dListeners(el: HTMLCanvasElement): void {
       dead.stop();
       if (active3d) {
         active3d = false;
+        reportActiveRenderer(false);
         canvas3d.classList.add('hidden');
         canvas.classList.remove('hidden');
         if (engine) {
@@ -940,6 +970,7 @@ function disposeEngine3D(): void {
   const old = engine3d;
   engine3d = null;
   active3d = false;
+  reportActiveRenderer(false);
   old.dispose();
   // Calling forceContextLoss() permanently loses the old <canvas>'s WebGL context per spec;
   // immediately swap in a brand-new <canvas id="pet-canvas-3d"> so switching back to 3D
@@ -1010,10 +1041,41 @@ function wants3DNow(): boolean {
   );
 }
 
+let reportedRenderer3d: boolean | null = null;
+let rendererReportChain: Promise<void> = Promise.resolve();
+
+function reportActiveRenderer(is3d: boolean): void {
+  if (reportedRenderer3d === is3d) return;
+  reportedRenderer3d = is3d;
+  // Kylin's IPC bridge runs calls concurrently; chain so the backend sees transitions in order.
+  rendererReportChain = rendererReportChain.then(() =>
+    invoke<void>('report_pet_renderer', { is3d }).catch(() => {
+      if (reportedRenderer3d === is3d) reportedRenderer3d = null;
+    }),
+  );
+}
+
+/** Renderer keyboard identity, preferring the unsaved editor draft when one is active. */
+function effectiveKeyboardConfig(): { layout: KeyboardLayoutId; skin: KeyboardSkinSettings } {
+  const draft = layoutPreviewDraft;
+  if (draft) {
+    return {
+      layout: draft.key,
+      skin: activeKeyboardSkin(settings.keyboardSkins, draft.layout.id),
+    };
+  }
+  return {
+    layout: resolveLayoutKey(settings.keyboardLayout),
+    skin: activeKeyboardSkin(
+      settings.keyboardSkins,
+      getKeyboardLayout(settings.keyboardLayout).baseId,
+    ),
+  };
+}
+
 function syncEngine3DState(): void {
   if (!engine3d) return;
   const activeCat = catList.find((c) => c.id === settings.catBreed) ?? catList[0];
-  const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(settings.keyboardLayout);
   const kbOrient: KeyboardOrientation = settings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat';
   const tailMode: TailKeyMode =
     settings.tailKeyMode === 'custom' ||
@@ -1052,7 +1114,13 @@ function syncEngine3DState(): void {
   if (!settings.trackpadEnabled) lastPadPoints = [];
   engine3d.setTrackpad(settings.trackpadEnabled === true);
   engine3d.onTrackpad(lastPadPoints);
-  engine3d.setKeyboardConfig(kbLayout, kbOrient, settings.whiteKeyboard === true);
+  const keyboard = effectiveKeyboardConfig();
+  engine3d.setKeyboardConfig(
+    keyboard.layout,
+    kbOrient,
+    keyboard.skin,
+    keyboard.skin.whiteKeyboard,
+  );
   engine3d.setTailKeyConfig(tailMode, tailIds);
   engine3d.setPrivacyMode(privacyActive);
   engine3d.setEyeGazeMode(settings.eyeGazeMode === 'window' ? 'window' : 'screen');
@@ -1066,7 +1134,6 @@ function syncEngine2DState(): void {
   if (!engine) return;
   const activeCat = catList.find((c) => c.id === settings.catBreed) ?? catList[0];
   const nextCatId = activeCat?.id || 'black';
-  const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(settings.keyboardLayout);
   const kbOrient: KeyboardOrientation = settings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat';
   const tailMode: TailKeyMode =
     settings.tailKeyMode === 'custom' ||
@@ -1104,7 +1171,13 @@ function syncEngine2DState(): void {
   if (!settings.trackpadEnabled) lastPadPoints = [];
   engine.setTrackpad(settings.trackpadEnabled === true);
   engine.onTrackpad(lastPadPoints);
-  engine.setKeyboardConfig(kbLayout, kbOrient, settings.whiteKeyboard === true);
+  const keyboard = effectiveKeyboardConfig();
+  engine.setKeyboardConfig(
+    keyboard.layout,
+    kbOrient,
+    keyboard.skin,
+    keyboard.skin.whiteKeyboard,
+  );
   engine.setTailKeyConfig(tailMode, tailIds);
   engine.setPrivacyMode(privacyActive);
   engine.setEyeGazeMode(eyeGazeMode);
@@ -1188,6 +1261,7 @@ function activateRenderEngine(): void {
   const want3d = wants3DNow();
   if (!want3d) {
     cancelPending2dDispose();
+    reportActiveRenderer(false);
     if (active3d) {
       if (treatModeActive) {
         suppressTreatEndSync = true;
@@ -1262,6 +1336,7 @@ function activateRenderEngine(): void {
       engine3d.resize();
       engine3d.start();
       active3d = true;
+      reportActiveRenderer(true);
       scheduleAgentBubbleLayout();
       if (treatModeActive) {
         suppressTreatEndSync = true;
@@ -1269,12 +1344,17 @@ function activateRenderEngine(): void {
         suppressTreatEndSync = false;
         renderTreatHud(engine3d.getTreatStatus());
       }
+    } else {
+      // Retry a previously rejected report; this is a no-op when the backend is current.
+      reportActiveRenderer(true);
     }
     schedule2dDisposeIf3D();
     return;
   }
 
   if (!loading3dPromise) {
+    // The 2D canvas is still on screen until the 3D engine finishes loading.
+    reportActiveRenderer(false);
     if (canvas3dDirty) {
       replaceCanvas3d();
     }
@@ -1317,6 +1397,7 @@ function activateRenderEngine(): void {
         console.warn('[KuroCat-3D] unavailable, falling back to 2D mode:', err);
         webgl3dUnavailable = true;
         active3d = false;
+        reportActiveRenderer(false);
         replaceCanvas3d();
         canvas3d.classList.remove('webgl-probe-init');
         canvas3d.classList.add('hidden');
@@ -1440,7 +1521,6 @@ function syncMenuUI(): void {
     applyPetOpacity(settings.opacity);
   }
 
-  const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(settings.keyboardLayout);
   const kbOrient: KeyboardOrientation = settings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat';
   const tailMode: TailKeyMode =
     settings.tailKeyMode === 'custom' ||
@@ -1510,8 +1590,13 @@ function syncMenuUI(): void {
     }
 
     syncDeskOptions(settings, isMacPlatform(), padUnavailable);
-    menuEl.querySelectorAll<HTMLButtonElement>('[data-kblayout]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.kblayout === kbLayout);
+    if (kbLayoutSelectEl) renderLayoutSelect(kbLayoutSelectEl, settings.keyboardLayout);
+    const effectiveLayout = getKeyboardLayout(settings.keyboardLayout);
+    const layoutAvailable = effectiveLayout.baseId === settings.keyboardLayout;
+    const skinPreset = activeKeyboardSkin(settings.keyboardSkins, effectiveLayout.baseId).preset;
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-skinpreset]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.skinpreset === skinPreset);
+      btn.disabled = !layoutAvailable;
     });
     menuEl.querySelectorAll<HTMLButtonElement>('[data-kborient]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.kborient === kbOrient);
@@ -1701,7 +1786,13 @@ function syncMenuUI(): void {
   if (!settings.trackpadEnabled) lastPadPoints = [];
   engine?.setTrackpad(settings.trackpadEnabled === true);
   engine?.onTrackpad(lastPadPoints);
-  engine?.setKeyboardConfig(kbLayout, kbOrient, settings.whiteKeyboard === true);
+  const keyboard = effectiveKeyboardConfig();
+  engine?.setKeyboardConfig(
+    keyboard.layout,
+    kbOrient,
+    keyboard.skin,
+    keyboard.skin.whiteKeyboard,
+  );
   engine?.setTailKeyConfig(tailMode, tailIds);
   engine?.setEyeGazeMode(eyeGazeMode);
   engine3d?.setEyeGazeMode(eyeGazeMode);
@@ -1906,17 +1997,106 @@ async function confirmTailPicker(): Promise<void> {
   syncMenuUI();
 }
 
-async function applySettingsPatch(patch: Partial<AppSettings>): Promise<void> {
+function mergePendingSettings(base: AppSettings): AppSettings {
+  return replayPendingSettings(base, pendingSettingsPatches, pendingSkinPatches);
+}
+
+function applyKeyboardSkinPatch(patch: KeyboardSkinPatch): Promise<void> {
+  if (getKeyboardLayout(settings.keyboardLayout).baseId !== settings.keyboardLayout) {
+    return Promise.resolve();
+  }
+  // Bind the edit to the layout/skin visible when the user acted: a layout or
+  // skin switch while the write waits must not retarget it.
+  const layoutId = settings.keyboardLayout;
+  const skinId = activeKeyboardSkinEntry(settings.keyboardSkins, layoutId).id;
+  const op: KeyboardSkinOp = { type: 'patch', skinId, patch };
+  const seq = ++settingsPatchSeq;
+  const before = settings;
+  const entry = { layoutId, skinId, patch };
+  settings = {
+    ...settings,
+    keyboardSkins: withKeyboardSkinPatch(settings.keyboardSkins, layoutId, skinId, patch),
+  };
+  pendingSkinPatches.push(entry);
+  syncMenuUI();
+  const run = async () => {
+    try {
+      const startEpoch = confirmedEpoch;
+      const updated = await invoke<AppSettings>('set_keyboard_skin', {
+        layoutId,
+        op,
+      });
+      confirmedSettings =
+        confirmedSettings && !shouldAdoptFullReply(startEpoch, confirmedEpoch)
+          ? mergeConfirmedSkin(
+              confirmedSettings,
+              layoutId,
+              skinId,
+              patch,
+              updated,
+            )
+          : updated;
+      confirmedEpoch++;
+      if (seq !== settingsPatchSeq) return;
+      pendingSkinPatches = pendingSkinPatches.filter((pending) => pending !== entry);
+      settings = mergePendingSettings(confirmedSettings ?? updated);
+      syncMenuUI();
+    } catch (err) {
+      console.error('Failed to update keyboard skin:', err);
+      pendingSkinPatches = pendingSkinPatches.filter((pending) => pending !== entry);
+      settings = mergePendingSettings(confirmedSettings ?? before);
+      syncMenuUI();
+      const epoch = confirmedEpoch;
+      try {
+        const committed = await invoke<AppSettings>('get_settings');
+        if (shouldAcceptRecovery(epoch, confirmedEpoch)) {
+          confirmedSettings = committed;
+          confirmedEpoch++;
+          settings = mergePendingSettings(committed);
+          syncMenuUI();
+        }
+      } catch {
+        // Static/browser preview has no backend to re-fetch from.
+      }
+    } finally {
+      pendingSkinPatches = pendingSkinPatches.filter((pending) => pending !== entry);
+    }
+  };
+  settingsPatchChain = settingsPatchChain.then(run, run);
+  return settingsPatchChain;
+}
+
+function applySettingsPatch(patch: Partial<AppSettings>): Promise<void> {
   if (patch.renderMode === '3d') {
     webgl3dUnavailable = false;
   }
   const seq = ++settingsPatchSeq;
+  // Apply optimistically so the next patch builds on this one; only the IPC
+  // call is serialized so older full snapshots can never land last.
   settings = { ...settings, ...patch };
+  const snapshot = settings;
+  pendingSettingsPatches.push(patch);
   syncMenuUI();
-  const updated = await invoke<AppSettings>('update_settings', { patch: settings });
-  if (seq !== settingsPatchSeq) return;
-  settings = updated;
-  syncMenuUI();
+  const run = async () => {
+    try {
+      const startEpoch = confirmedEpoch;
+      const updated = await invoke<AppSettings>('update_settings', { patch: snapshot });
+      confirmedSettings =
+        confirmedSettings && !shouldAdoptFullReply(startEpoch, confirmedEpoch)
+          ? mergeConfirmedGeneric(confirmedSettings, patch, updated)
+          : updated;
+      confirmedEpoch++;
+      if (seq !== settingsPatchSeq) return;
+      // This reply already contains every earlier patch; later ones stay queued.
+      pendingSettingsPatches = pendingSettingsPatches.filter((pending) => pending !== patch);
+      settings = mergePendingSettings(confirmedSettings ?? updated);
+      syncMenuUI();
+    } finally {
+      pendingSettingsPatches = pendingSettingsPatches.filter((entry) => entry !== patch);
+    }
+  };
+  settingsPatchChain = settingsPatchChain.then(run, run);
+  return settingsPatchChain;
 }
 
 async function copyMcpConfig(): Promise<void> {
@@ -2240,17 +2420,22 @@ async function triggerManualUpdateCheck(): Promise<void> {
 
 async function bootstrap(): Promise<void> {
   try {
-    const [loadedSettings, loadedCats, loadedVer, resolvedLoc, loadedAdmin] = await Promise.all([
-      invoke<AppSettings>('get_settings'),
-      invoke<CatSkinConfig[]>('get_cats'),
-      invoke<string>('get_app_version'),
-      invoke<string>('get_resolved_locale').catch(() => ''),
-      invoke<{ supported: boolean; elevated: boolean }>('get_admin_status').catch(() => ({
-        supported: false,
-        elevated: false,
-      })),
-    ]);
+    const [loadedSettings, loadedCats, loadedVer, resolvedLoc, loadedAdmin, loadedLayouts] =
+      await Promise.all([
+        invoke<AppSettings>('get_settings'),
+        invoke<CatSkinConfig[]>('get_cats'),
+        invoke<string>('get_app_version'),
+        invoke<string>('get_resolved_locale').catch(() => ''),
+        invoke<{ supported: boolean; elevated: boolean }>('get_admin_status').catch(() => ({
+          supported: false,
+          elevated: false,
+        })),
+        invoke<unknown>('get_keyboard_layouts').catch(() => null),
+      ]);
+    if (loadedLayouts) applyLayoutsFile(loadedLayouts);
     settings = loadedSettings;
+    confirmedSettings = loadedSettings;
+    confirmedEpoch++;
     adminStatus = loadedAdmin;
     lastKnownLockState = settings.clickThroughLocked;
     if (Array.isArray(loadedCats) && loadedCats.length > 0) {
@@ -2477,7 +2662,9 @@ async function bootstrap(): Promise<void> {
   await listen<AppSettings>('kuro-settings', (ev) => {
     const prevLock = lastKnownLockState;
     const prevRenderMode = settings.renderMode;
-    settings = ev.payload;
+    confirmedSettings = ev.payload;
+    confirmedEpoch++;
+    settings = mergePendingSettings(ev.payload);
     if (prevRenderMode === '2d' && settings.renderMode !== '2d') {
       webgl3dUnavailable = false;
     }
@@ -2496,6 +2683,40 @@ async function bootstrap(): Promise<void> {
           { autoHideMs: 2200, kind: 'transient' },
         );
       }
+    }
+  });
+
+  await listen<unknown>('kuro-layouts', (ev) => {
+    applyLayoutsFile(ev.payload);
+    if (layoutPreviewDraft) {
+      layoutPreviewDraft = {
+        ...layoutPreviewDraft,
+        key: previewCustomLayout(layoutPreviewDraft.layout),
+      };
+      syncEngine2DState();
+      syncEngine3DState();
+    }
+    syncMenuUI();
+  });
+
+  await listen<{ layout: CustomLayoutV1; preview: boolean }>('kuro-layout-preview', (ev) => {
+    const payload = ev.payload;
+    if (!payload) return;
+    if (payload.preview) {
+      if (!payload.layout) return;
+      layoutPreviewDraft = {
+        key: previewCustomLayout(payload.layout),
+        layout: payload.layout,
+      };
+      syncEngine2DState();
+      syncEngine3DState();
+      if (tailPickerOpen) syncTailPickerSelection();
+    } else {
+      layoutPreviewDraft = null;
+      clearLayoutPreviews();
+      syncEngine2DState();
+      syncEngine3DState();
+      syncMenuUI();
     }
   });
 
@@ -2631,7 +2852,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const computeKeySoundPan = (vk: number): number => {
-    const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(settings.keyboardLayout);
+    const kbLayout: KeyboardLayoutId = resolveLayoutKey(settings.keyboardLayout);
     const spec = resolveKeyByVk(vk, kbLayout);
     if (!spec) return 0;
     const layout = getKeyboardLayout(kbLayout);
@@ -3672,6 +3893,13 @@ async function bootstrap(): Promise<void> {
   };
 
   bindInlineMenuActionListeners = () => {
+  if (kbLayoutSelectEl) {
+    const select = kbLayoutSelectEl;
+    select.addEventListener('change', () => {
+      void applySettingsPatch({ keyboardLayout: select.value });
+    });
+  }
+
   nameTagSwitch?.addEventListener('change', () => {
     const id = settings.catBreed || 'black';
     const cat = catList.find((c) => c.id === id);
@@ -3752,7 +3980,7 @@ async function bootstrap(): Promise<void> {
 
   menuEl?.addEventListener('click', (e) => {
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-scale], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-lang]',
+      '[data-action], [data-scale], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kborient], [data-pointer], [data-skinpreset], [data-tailmode], [data-fpscap], [data-lang]',
     );
     if (!target) return;
 
@@ -3837,16 +4065,13 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    const finish = target.dataset.finish;
-    if (finish === 'black' || finish === 'white') {
-      void applySettingsPatch({ whiteKeyboard: finish === 'white' });
-      return;
-    }
-
-    const kbLayoutAttr = target.dataset.kblayout;
-    if (isKeyboardLayoutId(kbLayoutAttr)) {
-      void applySettingsPatch({ keyboardLayout: kbLayoutAttr });
-      closeContextMenu();
+    const skinPreset = target.dataset.skinpreset;
+    if (isKeyboardSkinPreset(skinPreset)) {
+      const white = whiteKeyboardForPreset(skinPreset);
+      void applyKeyboardSkinPatch({
+        preset: skinPreset,
+        ...(white === null ? {} : { whiteKeyboard: white }),
+      });
       return;
     }
 
@@ -3888,6 +4113,12 @@ async function bootstrap(): Promise<void> {
     }
 
     switch (target.dataset.action) {
+      case 'open-layout-editor':
+        closeContextMenu();
+        void invoke('open_layout_editor').catch((error) =>
+          console.error('Failed to open layout editor', error),
+        );
+        break;
       case 'feed-treat':
         closeContextMenu();
         startTreatModeDesktop(settings.treatFlavor);

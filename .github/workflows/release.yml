@@ -61,6 +61,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run layout consistency tests
+        run: npm test
+
       - name: Resolve SignPath signing policy
         id: signpath_cfg
         shell: pwsh
@@ -255,6 +258,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run layout consistency tests
+        run: npm test
+
       - name: Build Tauri Universal macOS .app
         run: npm run tauri -- build --target universal-apple-darwin --bundles app
 
@@ -358,6 +364,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Run layout consistency tests
+        run: npm test
 
       - name: Run Linux Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
@@ -485,6 +494,7 @@ jobs:
       - name: Build frontend dist/ (WebGL2 + WebGL1 Linux/Kylin bundle)
         run: |
           npm ci
+          npm test
           npm run build:linux
 
       - name: Run Kylin V10 Rust unit tests

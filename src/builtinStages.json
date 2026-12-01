@@ -1,0 +1,34 @@
+{
+  "65": {
+    "units": 15,
+    "rows": 5
+  },
+  "98": {
+    "units": 19.5,
+    "rows": 6.25,
+    "window": [480, 450],
+    "silhouette": {
+      "catCx": 0.495,
+      "catRx": 0.23,
+      "catCy": 0.49,
+      "catRy": 0.27,
+      "tailX0": 0.6,
+      "tailX1": 0.94,
+      "tailY0": 0.38,
+      "tailY1": 0.75,
+      "deskX0": 0.05,
+      "deskX1": 0.96,
+      "deskY0": 0.65,
+      "deskY1": 0.94
+    }
+  },
+  "108": {
+    "units": 22.7,
+    "rows": 6.25
+  },
+  "macbook": {
+    "units": 15,
+    "rows": 6,
+    "axis": [0, 0]
+  }
+}

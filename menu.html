@@ -380,18 +380,164 @@
               </span>
             </button>
             <div class="section-collapse-body">
-              <div class="seg-control seg-4">
-                <button class="seg-btn active" data-kblayout="65" data-i18n="menu.kb_65_short" type="button">65%</button>
-                <button class="seg-btn" data-kblayout="98" data-i18n="menu.kb_98_short" type="button">98 键</button>
-                <button class="seg-btn" data-kblayout="108" data-i18n="menu.kb_108_short" type="button">108 键</button>
-                <button class="seg-btn" data-kblayout="macbook" data-i18n="menu.kb_macbook" type="button">MacBook</button>
+              <div class="setting-row">
+                <label class="setting-label" for="kb-layout-select" data-i18n="menu.kb_layout_short">键盘配列</label>
+                <div class="select-wrap layout-select-wrap">
+                  <select class="lang-select" id="kb-layout-select"></select>
+                  <svg class="select-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 9l6 6 6-6"></path>
+                  </svg>
+                </div>
+              </div>
+              <div class="setting-row">
+                <button class="seg-btn kb-edit-btn" data-action="open-layout-editor" data-i18n="menu.kb_edit" type="button">编辑配列…</button>
               </div>
 
-              <div class="setting-row hidden" data-mac-finish>
-                <span class="setting-label" data-i18n="menu.kb_finish">MacBook 配色</span>
-                <div class="seg-control seg-2">
-                  <button class="seg-btn active" data-finish="black" type="button" data-i18n="menu.kb_black">深空黑</button>
-                  <button class="seg-btn" data-finish="white" type="button" data-i18n="menu.kb_white">银白色</button>
+              <div class="setting-row">
+                <label class="setting-label" for="kb-skin-profile-select" data-i18n="menu.kb_skin_profile">皮肤</label>
+                <div class="select-wrap layout-select-wrap">
+                  <select class="lang-select" id="kb-skin-profile-select"></select>
+                  <svg class="select-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 9l6 6 6-6"></path>
+                  </svg>
+                </div>
+              </div>
+              <div class="kb-skin-manage">
+                <button class="seg-btn" id="kb-skin-profile-new" type="button" data-i18n="menu.kb_skin_new">新建</button>
+                <button class="seg-btn" id="kb-skin-profile-copy" type="button" data-i18n="menu.kb_skin_copy">另存</button>
+                <button class="seg-btn" id="kb-skin-profile-rename" type="button" data-i18n="menu.kb_skin_rename">重命名</button>
+                <button class="seg-btn" id="kb-skin-profile-delete" type="button" data-i18n="menu.kb_skin_delete">删除</button>
+              </div>
+              <div class="setting-row kb-skin-name-row hidden" id="kb-skin-name-row">
+                <span class="setting-label" id="kb-skin-name-label">皮肤名称</span>
+                <div class="kb-skin-name-controls">
+                  <input class="kb-skin-name-input" id="kb-skin-name-input" type="text" maxlength="24" spellcheck="false" data-i18n-placeholder="menu.kb_skin_name_placeholder" placeholder="输入皮肤名称">
+                  <button class="seg-btn" id="kb-skin-name-ok" type="button" data-i18n="menu.kb_skin_ok">保存</button>
+                  <button class="seg-btn" id="kb-skin-name-cancel" type="button" data-i18n="menu.kb_skin_cancel">取消</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <label class="setting-label" for="kb-skin-select" data-i18n="menu.kb_skin">键帽皮肤</label>
+                <div class="select-wrap layout-select-wrap">
+                  <select class="lang-select" id="kb-skin-select">
+                    <option value="auto" data-i18n="menu.kb_skin_auto">跟随配列</option>
+                    <option value="mechanical" data-i18n="menu.kb_skin_mechanical">经典机械</option>
+                    <option value="macbookBlack" data-i18n="menu.kb_black">深空黑</option>
+                    <option value="macbookWhite" data-i18n="menu.kb_white">银白色</option>
+                    <option value="custom" data-i18n="menu.kb_skin_custom">自定义</option>
+                  </select>
+                  <svg class="select-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 9l6 6 6-6"></path>
+                  </svg>
+                </div>
+              </div>
+              <div class="setting-row">
+                <label class="setting-label" for="kb-case-select" data-i18n="menu.kb_case">外壳皮肤</label>
+                <div class="select-wrap layout-select-wrap">
+                  <select class="lang-select" id="kb-case-select">
+                    <option value="follow" data-i18n="menu.kb_case_follow">跟随键帽</option>
+                    <option value="graphite" data-i18n="menu.kb_case_graphite">深空灰</option>
+                    <option value="silver" data-i18n="menu.kb_case_silver">银白金属</option>
+                    <option value="midnight" data-i18n="menu.kb_case_midnight">午夜蓝</option>
+                    <option value="sakura" data-i18n="menu.kb_case_sakura">樱花粉</option>
+                    <option value="custom" data-i18n="menu.kb_skin_custom">自定义</option>
+                  </select>
+                  <svg class="select-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 9l6 6 6-6"></path>
+                  </svg>
+                </div>
+              </div>
+
+              <div class="kb-skin-editor hidden" id="kb-skin-editor">
+                <div class="kb-skin-parts" id="kb-skin-parts" role="group" aria-label="Keyboard skin colours">
+                  <button class="kb-skin-part active" data-skinpart="keycap" type="button">
+                    <span class="kb-skin-swatch"></span>
+                    <span data-i18n="menu.kb_skin_keycap">键帽</span>
+                  </button>
+                  <button class="kb-skin-part" data-skinpart="modifier" type="button">
+                    <span class="kb-skin-swatch"></span>
+                    <span data-i18n="menu.kb_skin_modifier">修饰键</span>
+                  </button>
+                  <button class="kb-skin-part" data-skinpart="accent" type="button">
+                    <span class="kb-skin-swatch"></span>
+                    <span data-i18n="menu.kb_skin_accent">强调键</span>
+                  </button>
+                  <button class="kb-skin-part" data-skinpart="legend" type="button">
+                    <span class="kb-skin-swatch"></span>
+                    <span data-i18n="menu.kb_skin_legend">字符</span>
+                  </button>
+                  <button class="kb-skin-part" data-skinpart="plate" type="button">
+                    <span class="kb-skin-swatch"></span>
+                    <span data-i18n="menu.kb_skin_plate">键床</span>
+                  </button>
+                  <button class="kb-skin-part" data-skinpart="shell" type="button">
+                    <span class="kb-skin-swatch"></span>
+                    <span data-i18n="menu.kb_skin_shell">外壳</span>
+                  </button>
+                </div>
+              </div>
+              <div class="kb-skin-editor hidden" id="kb-case-editor">
+                <div class="kb-skin-parts" role="group" aria-label="Keyboard case colours">
+                  <button class="kb-skin-part active" data-casepart="body" type="button">
+                    <span class="kb-skin-swatch"></span>
+                    <span data-i18n="menu.kb_case_body">壳体</span>
+                  </button>
+                  <button class="kb-skin-part" data-casepart="bezel" type="button">
+                    <span class="kb-skin-swatch"></span>
+                    <span data-i18n="menu.kb_case_bezel">边框</span>
+                  </button>
+                  <button class="kb-skin-part" data-casepart="plate" type="button">
+                    <span class="kb-skin-swatch"></span>
+                    <span data-i18n="menu.kb_skin_plate">键床</span>
+                  </button>
+                </div>
+              </div>
+              <div class="kb-skin-tuning hidden" id="kb-skin-tuning">
+                <div
+                  class="kb-skin-sv"
+                  id="kb-skin-sv"
+                  role="application"
+                  tabindex="0"
+                  aria-label="Color saturation and brightness"
+                >
+                  <span class="kb-skin-sv-cursor" id="kb-skin-sv-cursor"></span>
+                </div>
+                <div class="kb-skin-hue-row">
+                  <span data-i18n="menu.kb_skin_hue">色相</span>
+                  <input
+                    type="range"
+                    class="kb-skin-hue"
+                    id="kb-skin-hue"
+                    min="0"
+                    max="359"
+                    step="1"
+                    aria-label="Hue"
+                  >
+                </div>
+                <div class="kb-skin-hex-row">
+                  <span class="kb-skin-color-preview" id="kb-skin-color-preview" aria-hidden="true"></span>
+                  <input type="text" id="kb-skin-hex" class="kb-skin-hex" maxlength="7" spellcheck="false" aria-label="HEX">
+                  <button class="seg-btn kb-skin-reset" id="kb-skin-reset" type="button" data-i18n="menu.kb_skin_reset">恢复默认</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <span class="setting-label" data-i18n="menu.kb_keycap_height">键帽高度</span>
+                <div class="kb-height-control">
+                  <input type="range" id="kb-keycap-height" min="60" max="160" step="1" aria-label="Keycap height">
+                  <span id="kb-keycap-height-value">100%</span>
+                </div>
+              </div>
+
+              <div class="kb-key-editor">
+                <div class="kb-key-head">
+                  <span class="setting-label" data-i18n="menu.kb_per_key">按键改色</span>
+                  <button class="seg-btn kb-key-clear-all" id="kb-key-clear-all" type="button" data-i18n="menu.kb_key_clear_all">清除全部</button>
+                </div>
+                <div class="kb-key-preview" id="kb-key-preview" role="group" aria-label="Keyboard keys"></div>
+                <div class="kb-key-status">
+                  <span id="kb-key-selected">未选择按键</span>
+                  <button class="seg-btn" id="kb-key-clear" type="button" data-i18n="menu.kb_key_clear">清除该键</button>
                 </div>
               </div>
 

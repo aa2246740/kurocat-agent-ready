@@ -220,16 +220,20 @@
       </button>
       <div class="menu-sep"></div>
       <div class="menu-scale-row">
-        <span class="menu-scale-label" data-i18n="menu.kb_label">键盘配列与方向</span>
-        <div class="kb-pills kb-pills-4">
-          <button class="kb-pill active" data-kblayout="65" data-i18n="menu.kb_65_short">65%</button>
-          <button class="kb-pill" data-kblayout="98" data-i18n="menu.kb_98_short">98 键</button>
-          <button class="kb-pill" data-kblayout="108" data-i18n="menu.kb_108_short">108 键</button>
-          <button class="kb-pill" data-kblayout="macbook" data-i18n="menu.kb_macbook">MacBook</button>
+        <label class="menu-scale-label" for="kb-layout-select" data-i18n="menu.kb_label">键盘配列与方向</label>
+        <div class="select-wrap layout-select-wrap">
+          <select class="lang-select" id="kb-layout-select"></select>
+          <svg class="select-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 9l6 6 6-6"></path>
+          </svg>
         </div>
-        <div class="kb-pills hidden" data-mac-finish>
-          <button class="kb-pill active" data-finish="black" data-i18n="menu.kb_black">黑色</button>
-          <button class="kb-pill" data-finish="white" data-i18n="menu.kb_white">白色</button>
+        <button class="kb-pill kb-edit-btn" data-action="open-layout-editor" data-i18n="menu.kb_edit" type="button">编辑配列…</button>
+        <div class="kb-pills kb-skin-pills" role="group" aria-label="Keyboard skin">
+          <button class="kb-pill active" data-skinpreset="auto" data-i18n="menu.kb_skin_auto">跟随配列</button>
+          <button class="kb-pill" data-skinpreset="mechanical" data-i18n="menu.kb_skin_mechanical">经典机械</button>
+          <button class="kb-pill" data-skinpreset="macbookBlack" data-i18n="menu.kb_black">深空黑</button>
+          <button class="kb-pill" data-skinpreset="macbookWhite" data-i18n="menu.kb_white">银白色</button>
+          <button class="kb-pill" data-skinpreset="custom" data-i18n="menu.kb_skin_custom">自定义</button>
         </div>
         <div class="kb-pills">
           <button class="kb-pill active" data-kborient="cat" data-i18n="menu.kb_cat">面向猫咪</button>

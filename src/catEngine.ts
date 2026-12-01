@@ -1,14 +1,21 @@
 import {
   KEYBOARD_LAYOUTS,
   getKeyboardLayout,
-  normalizeKeyboardLayout,
+  resolveLayoutKey,
   type KeySpec,
   type KeyboardLayoutId,
   formatBubbleForVk,
   resolveKeyByVk,
 } from './keyboardLayout';
-import { macbookFinishes } from './macbookFinish';
+import type { SceneMetrics } from './layoutMetrics';
 import { paintMacBookLegend } from './macbookLegend';
+import {
+  resolveKeyPaint,
+  resolveKeyboardTheme,
+  shadeHex,
+  type KeyboardSkinSettings,
+  type KeyboardTheme,
+} from './keyboardSkin';
 import {
   drawClickMark,
   PAD_DEPTH_RATIO,
@@ -262,7 +269,7 @@ export class KuroCatEngine {
   public onAfterRender: (() => void) | null = null;
   public catBreed: CatBreed = 'black';
   public customSkin: ResolvedSkin | null = null;
-  private whiteKeyboard = false;
+  private keyboardTheme: KeyboardTheme = resolveKeyboardTheme(null, false, { keycaps: 'sculpted' });
   private readonly pad = new Trackpad();
   private readonly padWidth = 80;
   private get padDepth(): number {
@@ -327,6 +334,19 @@ export class KuroCatEngine {
   }
   public keyboardLayout: KeyboardLayoutId = '65';
   public keyboardOrientation: KeyboardOrientation = 'cat';
+
+  private getMetrics(): SceneMetrics {
+    return getKeyboardLayout(this.keyboardLayout).metrics;
+  }
+
+  private syncKeyAnims(): void {
+    for (const key of getKeyboardLayout(this.keyboardLayout).keys) {
+      if (!this.keyAnims.has(key.id)) {
+        this.keyAnims.set(key.id, { pressed: false, pressAmount: 0, lastHitAt: -10000 });
+      }
+    }
+  }
+
   public tailKeyMode: TailKeyMode = 'smart';
   private tailKeyIdSet = new Set<string>(DEFAULT_TAIL_KEY_IDS);
   private tailPickerActive = false;
@@ -906,15 +926,22 @@ export class KuroCatEngine {
   }
 
   private getTailTargetPoint(spec: KeySpec): Vec2 {
+    const layout = getKeyboardLayout(this.keyboardLayout);
+    const isCustom = !layout.builtin;
     if (spec.id === 'space') {
       const isCatFacing = this.keyboardOrientation === 'cat';
       const spaceU = isCatFacing
         ? spec.uStart + spec.uWidth * 0.24
         : spec.uStart + spec.uWidth * 0.76;
       const rY = spec.rowY ?? spec.row;
-      return this.clampToKeyboardSurface(this.projectKeyboardPoint(spaceU, rY + 0.50));
+      const target = this.projectKeyboardPoint(
+        spaceU,
+        rY + (isCustom ? Math.min(0.5, (spec.rowSpan ?? 1) * 0.5) : 0.5),
+      );
+      return isCustom ? target : this.clampToKeyboardSurface(target);
     }
-    return this.clampToKeyboardSurface(this.getKeyWorldCenter(spec));
+    const center = this.getKeyWorldCenter(spec);
+    return isCustom ? center : this.clampToKeyboardSurface(center);
   }
 
   public previewTailTap(specId: string): void {
@@ -1040,10 +1067,9 @@ export class KuroCatEngine {
 
     const layout = getKeyboardLayout(this.keyboardLayout);
     const isCatFacing = this.keyboardOrientation === 'cat';
-    const isCompactWide = this.keyboardLayout === '108' || this.keyboardLayout === '98';
     const rowH = innerH / layout.totalRows;
     const unitW = innerW / layout.totalUnits;
-    const gap = isCompactWide ? 0.85 : 0.9;
+    const gap = this.getMetrics().twoD.keyGap;
     const hitPad = 0.75;
 
     for (const key of layout.keys) {
@@ -1142,7 +1168,7 @@ export class KuroCatEngine {
   }
 
   private getDafeiyuPivotX(): number {
-    return this.keyboardLayout === '108' ? 268 : this.keyboardLayout === '98' ? 232 : 192;
+    return this.getMetrics().bigFish.charX;
   }
 
   private computePeekTransform2D(): { tx: number; ty: number; rot: number; pivotX: number; pivotY: number } {
@@ -1584,12 +1610,7 @@ export class KuroCatEngine {
     }
     if (this.tailKeyMode === 'edge') {
       if (EDGE_PROTECTED_WASD_IDS.has(spec.id)) return false;
-      const edgeThresholdX =
-        this.keyboardLayout === '108'
-          ? this.kbCenterX + this.kbWidth * 0.22
-          : this.keyboardLayout === '98'
-            ? this.kbCenterX + this.kbWidth * 0.26
-            : this.kbCenterX + this.kbWidth * 0.34;
+      const edgeThresholdX = this.kbCenterX + this.kbWidth * this.getMetrics().twoD.tailEdgeFrac;
       return targetPoint.x >= edgeThresholdX;
     }
 
@@ -1630,46 +1651,19 @@ export class KuroCatEngine {
 
   private syncLayoutPositions(): void {
     const isBigFish = this.catBreed === 'dafeiyu';
-    if (this.keyboardLayout === '108') {
-      this.logicalW = 540;
-      this.logicalH = 456;
-      this.catCenterX = 278;
-      this.catTopY = 66;
-      this.catBaseY = 292;
-      this.kbCenterX = 290;
-      this.kbCenterY = 356;
-      this.kbWidth = 398;
-      this.kbHeight = 96;
-      this.kbTiltRad = (2.4 * Math.PI) / 180;
-      this.mouseBaseX = isBigFish ? 54 : 46;
-      this.mouseBaseY = isBigFish ? 332 : 342;
-    } else if (this.keyboardLayout === '98') {
-      this.logicalW = 480;
-      this.logicalH = 450;
-      this.catCenterX = 238;
-      this.catTopY = 74;
-      this.catBaseY = 300;
-      this.kbCenterX = isBigFish ? 264 : 254;
-      this.kbCenterY = 355;
-      this.kbWidth = 342;
-      this.kbHeight = 96;
-      this.kbTiltRad = (2.8 * Math.PI) / 180;
-      this.mouseBaseX = isBigFish ? 62 : 50;
-      this.mouseBaseY = isBigFish ? 328 : 338;
-    } else {
-      this.logicalW = 420;
-      this.logicalH = 440;
-      this.catCenterX = 196;
-      this.catTopY = 82;
-      this.catBaseY = 308;
-      this.kbCenterX = isBigFish ? 234 : 214;
-      this.kbCenterY = 353;
-      this.kbWidth = 266;
-      this.kbHeight = this.keyboardLayout === 'macbook' ? 88 : 74;
-      this.kbTiltRad = (3.4 * Math.PI) / 180;
-      this.mouseBaseX = isBigFish ? 72 : 54;
-      this.mouseBaseY = isBigFish ? 322 : 334;
-    }
+    const d = this.getMetrics().twoD;
+    this.logicalW = d.logicalW;
+    this.logicalH = d.logicalH;
+    this.catCenterX = d.catCenterX;
+    this.catTopY = d.catTopY;
+    this.catBaseY = d.catBaseY;
+    this.kbCenterX = isBigFish ? d.bigFishKbCenterX : d.kbCenterX;
+    this.kbCenterY = d.kbCenterY;
+    this.kbWidth = d.kbWidth;
+    this.kbHeight = d.kbHeight;
+    this.kbTiltRad = d.kbTiltRad;
+    this.mouseBaseX = isBigFish ? d.bigFishMouseBaseX : d.mouseBaseX;
+    this.mouseBaseY = isBigFish ? d.bigFishMouseBaseY : d.mouseBaseY;
     if (!this.mouseVisible && !this.tabletActive) {
       this.kbCenterX = this.logicalW * 0.5;
       this.catCenterX = isBigFish ? this.logicalW * 0.5 : this.logicalW * 0.5 - 6;
@@ -1837,14 +1831,20 @@ export class KuroCatEngine {
     }
   }
 
-  public setKeyboardConfig(layout: KeyboardLayoutId, orientation: KeyboardOrientation, white = false): void {
-    this.whiteKeyboard = white && layout === 'macbook';
-    const nextLayout: KeyboardLayoutId = normalizeKeyboardLayout(layout);
+  public setKeyboardConfig(
+    layout: KeyboardLayoutId,
+    orientation: KeyboardOrientation,
+    skin?: KeyboardSkinSettings | null,
+    white = false,
+  ): void {
+    const nextLayout = resolveLayoutKey(layout);
+    this.keyboardTheme = resolveKeyboardTheme(skin, white, getKeyboardLayout(nextLayout));
     const nextOrientation: KeyboardOrientation = orientation === 'viewer' ? 'viewer' : 'cat';
     const layoutChanged = this.keyboardLayout !== nextLayout;
     this.keyboardLayout = nextLayout;
     this.keyboardOrientation = nextOrientation;
 
+    this.syncKeyAnims();
     this.syncLayoutPositions();
 
     if (layoutChanged) {
@@ -1909,8 +1909,7 @@ export class KuroCatEngine {
       petEnergy: this.petEnergy,
       privacyMode: this.privacyMode,
       privacyTypingAt: this.privacyTypingAt,
-      is108: this.keyboardLayout === '108',
-      keyboardLayout: this.keyboardLayout,
+      bigFish: this.getMetrics().bigFish,
       peekAmount: Math.max(0, Math.min(1, this.peekAmount)),
     };
   }
@@ -2933,7 +2932,7 @@ export class KuroCatEngine {
     const u = Math.max(0, Math.min(1, 1 - t)); // 0 at hips, 1 at head
     const shearCurve = u * u * (3 - 2 * u); // smoothstep from hips up to head!
     // Measured mouse-lean shift (-46px at head) + lively typing left-right body/head sway (+-25px)!
-    const leanAmp = this.keyboardLayout === '108' ? 76 : this.keyboardLayout === '98' ? 62 : 46;
+    const leanAmp = this.getMetrics().twoD.leanAmp;
     const scruffSwingX = this.scruffAmount * this.scruffSwing * 30 * Math.pow(Math.max(0, t - 0.14), 1.3);
     const peekCalm = 1 - Math.max(0, Math.min(1, this.peekAmount));
     const leanX =
@@ -3122,16 +3121,9 @@ export class KuroCatEngine {
       return;
     }
 
-    const splitCol =
-      this.keyboardLayout === '108'
-        ? isCatFacing
-          ? 12.2
-          : 8.4
-        : this.keyboardLayout === '98'
-          ? isCatFacing
-            ? 10.6
-            : 8.0
-          : 7.5;
+    const splitCol = isCatFacing
+      ? this.getMetrics().twoD.handSplitCatU
+      : this.getMetrics().twoD.handSplitViewerU;
 
     if (spec.id === 'space') {
       if (activelyMousing) {
@@ -3148,7 +3140,10 @@ export class KuroCatEngine {
           ? spec.uStart + spec.uWidth * 0.32
           : spec.uStart + spec.uWidth * 0.68;
       const rY = spec.rowY ?? spec.row;
-      targetPoint = this.projectKeyboardPoint(spaceU, rY + 0.50);
+      targetPoint = this.projectKeyboardPoint(
+        spaceU,
+        rY + (!layout.builtin ? Math.min(0.5, (spec.rowSpan ?? 1) * 0.5) : 0.5),
+      );
     } else if (activelyMousing) {
       chosen = this.rightPaw;
     } else if (screenKeyCol < splitCol) {
@@ -3182,7 +3177,9 @@ export class KuroCatEngine {
       chosen.pos = { x: startPt.x, y: startPt.y };
       chosen.vel = { x: 0, y: 0 };
     }
-    const clampedTarget = this.clampToKeyboardSurface(targetPoint);
+    const clampedTarget = !layout.builtin
+      ? targetPoint
+      : this.clampToKeyboardSurface(targetPoint);
     chosen.mode = 'poke';
     chosen.target = clampedTarget;
     chosen.pokeTime = 0;
@@ -3584,14 +3581,31 @@ export class KuroCatEngine {
   private getKeyWorldCenter(spec: KeySpec): Vec2 {
     const layout = getKeyboardLayout(this.keyboardLayout);
     const isCatFacing = this.keyboardOrientation === 'cat';
-    const uClamped = Math.max(0.65, Math.min(layout.totalUnits - 0.65, spec.uStart + spec.uWidth * 0.5));
     const rY = spec.rowY ?? spec.row;
     const rSpan = spec.rowSpan ?? 1;
+    if (layout.builtin) {
+      const uClamped = Math.max(0.65, Math.min(layout.totalUnits - 0.65, spec.uStart + spec.uWidth * 0.5));
+      let rowPos = rY + rSpan * 0.5;
+      if (isCatFacing && rY <= 0.1) {
+        rowPos = rY + 0.68;
+      } else if (!isCatFacing && rY + rSpan >= layout.totalRows - 0.1) {
+        rowPos = rY + rSpan - (rSpan < 1 ? rSpan / 2 : 0.68);
+      }
+      return this.projectKeyboardPoint(uClamped, rowPos);
+    }
+    const uCenter = spec.uStart + spec.uWidth * 0.5;
+    const uMargin = Math.min(0.3, spec.uWidth * 0.5);
+    const uClamped = Math.max(
+      spec.uStart + uMargin,
+      Math.min(spec.uStart + spec.uWidth - uMargin, uCenter),
+    );
     let rowPos = rY + rSpan * 0.5;
-    if (isCatFacing && rY <= 0.1) {
-      rowPos = rY + 0.68;
-    } else if (!isCatFacing && rY + rSpan >= layout.totalRows - 0.1) {
-      rowPos = rY + rSpan - (rSpan < 1 ? rSpan / 2 : 0.68);
+    if (rSpan >= 0.6) {
+      if (isCatFacing && rY <= 0.1) {
+        rowPos = Math.min(rY + 0.68, rY + rSpan - 0.1);
+      } else if (!isCatFacing && rY + rSpan >= layout.totalRows - 0.1) {
+        rowPos = Math.max(rY + rSpan - 0.68, rY + 0.1);
+      }
     }
     return this.projectKeyboardPoint(uClamped, rowPos);
   }
@@ -3623,7 +3637,7 @@ export class KuroCatEngine {
     if (this.bubbles.length >= 6) {
       this.bubbles.shift();
     }
-    const minX = this.keyboardLayout === '108' ? 145 : this.keyboardLayout === '98' ? 136 : 125;
+    const minX = this.getMetrics().twoD.bubbleMinX;
     const maxX = this.logicalW - 105;
     const baseX = Math.max(minX, Math.min(maxX, keyX * 0.45 + this.kbCenterX * 0.55));
     const staggerY = 258 + ((this.nextBubbleId % 3) - 1) * 10 + (Math.random() - 0.5) * 6;
@@ -3650,7 +3664,7 @@ export class KuroCatEngine {
     const gap = 3.5;
     const totalW = widths.reduce((a, b) => a + b, 0) + gap * (count - 1);
     const anchor = this.kbCenterX + 12;
-    const leftBound = this.keyboardLayout === '108' ? 140 : this.keyboardLayout === '98' ? 133 : 126;
+    const leftBound = this.getMetrics().twoD.bubbleLeftBound;
     const rightBound = this.logicalW - 82;
     let cursor = Math.max(leftBound, Math.min(rightBound - totalW, anchor - totalW * 0.5));
 
@@ -4866,8 +4880,10 @@ export class KuroCatEngine {
     if (paw.curlWeight > 0.992) paw.curlWeight = 1;
     else if (paw.curlWeight < 0.008) paw.curlWeight = 0;
 
-    // Hard guarantee: while poking a key, paw tip stays strictly on top of the keyboard surface
-    if (paw.mode === 'poke') {
+    // Hard guarantee: while poking a preset key, paw tip stays on the keyboard surface.
+    // Custom layouts may have legal caps outside the old bezel margin, so their
+    // key-relative target is already inside the selected cap.
+    if (paw.mode === 'poke' && getKeyboardLayout(this.keyboardLayout).builtin) {
       const clamped = this.clampToKeyboardSurface(paw.pos);
       if (clamped.y < paw.pos.y || Math.abs(clamped.x - paw.pos.x) > 0.01) {
         paw.pos.x = clamped.x;
@@ -6635,7 +6651,7 @@ export class KuroCatEngine {
     nibX: number;
     nibY: number;
   } {
-    const cx = this.keyboardLayout === '108' ? 48 : this.keyboardLayout === '98' ? 46 : 48;
+    const cx = this.getMetrics().twoD.tabletBaseX;
     const cy = this.mouseBaseY + this.deskHopY * 1.35 + 4;
     const w = 68;
     const h = 50;
@@ -7479,9 +7495,9 @@ export class KuroCatEngine {
   private drawKeyboard(ctx: CanvasRenderingContext2D): void {
     const layout = getKeyboardLayout(this.keyboardLayout);
     const isCatFacing = this.keyboardOrientation === 'cat';
-    const mac = layout.id === 'macbook';
-    const finish = macbookFinishes[this.whiteKeyboard ? 'white' : 'black'];
-    const isDenseLayout = this.keyboardLayout === '108' || this.keyboardLayout === '98';
+    const mac = layout.keycaps === 'macbook';
+    const theme = this.keyboardTheme;
+    const metrics2d = this.getMetrics().twoD;
     const padX = 7;
     const padY = 6;
     const innerW = this.kbWidth - padX * 2;
@@ -7498,7 +7514,7 @@ export class KuroCatEngine {
     const halfH = this.kbHeight / 2;
     const rowH = innerH / layout.totalRows;
     const unitW = innerW / layout.totalUnits;
-    const gap = isDenseLayout ? 0.85 : 0.9;
+    const gap = metrics2d.keyGap;
 
     const drawSingleKey = (
       targetCtx: CanvasRenderingContext2D,
@@ -7525,9 +7541,10 @@ export class KuroCatEngine {
       const w = rawW * depthScale;
       const y = -innerH / 2 + screenRowTop * rowH + gap * 0.5 + press * 2.0;
       const h = rSpan * rowH - gap - 0.8;
+      const paint = resolveKeyPaint(theme, key, mac);
 
-      let topColor = mac ? finish.top : '#f8f8f5';
-      let sideColor = mac ? finish.side : '#d0d2cc';
+      let topColor = paint.top;
+      let sideColor = paint.side;
       if (press > 0.14) {
         topColor = this.customSkin
           ? this.customSkin.accentColor
@@ -7546,17 +7563,15 @@ export class KuroCatEngine {
       } else if (isTailSelected) {
         topColor = pickerAccentTop;
         sideColor = pickerAccentSide;
-      } else if (key.accent === 'orange') {
-        topColor = '#f4a524';
-        sideColor = '#c27a10';
-      } else if (key.accent === 'mod') {
-        topColor = '#efefeb';
-        sideColor = '#c7c9c3';
       }
+
+      // Exposed side depth scales with the height multiplier; at 1.0 this is
+      // exactly the legacy 1.4px side and h - 0.9 top.
+      const topH = Math.max(2, h + 1.4 - 2.3 * theme.keycapHeight);
 
       // When overdrawing an animated key onto the cached base, paint the inner keybed strip behind it
       if (press > 0.01) {
-        targetCtx.fillStyle = mac ? finish.plate : '#d4d6d1';
+        targetCtx.fillStyle = theme.plate2d;
         targetCtx.fillRect(x - 0.4, -innerH / 2 + screenRowTop * rowH + gap * 0.5 - 0.4, w + 0.8, h + 3.8);
       }
 
@@ -7565,68 +7580,67 @@ export class KuroCatEngine {
       targetCtx.fill();
 
       targetCtx.fillStyle = topColor;
-      this.roundRect(targetCtx, x, y, w, h - 0.9, 1.8);
+      this.roundRect(targetCtx, x, y, w, topH, 1.8);
       targetCtx.fill();
 
       if (isTailHovered) {
         targetCtx.save();
         targetCtx.strokeStyle = isTailSelected ? '#111214' : pickerAccentTop;
         targetCtx.lineWidth = 1.65;
-        this.roundRect(targetCtx, x - 0.3, y - 0.3, w + 0.6, h - 0.3, 2.0);
+        this.roundRect(targetCtx, x - 0.3, y - 0.3, w + 0.6, topH + 0.6, 2.0);
         targetCtx.stroke();
         targetCtx.restore();
       } else if (isTailSelected) {
         targetCtx.save();
         targetCtx.strokeStyle = 'rgba(17, 18, 20, 0.55)';
         targetCtx.lineWidth = 0.85;
-        this.roundRect(targetCtx, x + 0.25, y + 0.25, w - 0.5, h - 1.4, 1.6);
+        this.roundRect(targetCtx, x + 0.25, y + 0.25, w - 0.5, topH - 0.5, 1.6);
         targetCtx.stroke();
         targetCtx.restore();
       }
 
       if (mac) {
         targetCtx.save();
-        targetCtx.translate(x + w / 2, y + (h - 0.9) / 2);
+        targetCtx.translate(x + w / 2, y + topH / 2);
         paintMacBookLegend(
           targetCtx,
           key,
           w,
-          h - 0.9,
+          topH,
           isCatFacing,
-          press > 0.14 || isTailSelected ? '#111214' : finish.ink,
+          press > 0.14 || isTailSelected ? '#111214' : paint.ink,
         );
         targetCtx.restore();
         return;
       }
 
-      const legend = key.id === 'space' ? (isTailSelected ? '␣' : '') : key.id === 'esc' ? 'Esc' : key.label;
+      const isPresetLayout = layout.builtin;
+      const legend = isPresetLayout
+        ? key.id === 'space'
+          ? isTailSelected
+            ? '␣'
+            : ''
+          : key.id === 'esc'
+            ? 'Esc'
+            : key.label
+        : key.label;
       if (legend) {
         const isWideWord = legend.length >= 3;
-        const fontSize = isDenseLayout
-          ? isWideWord
-            ? 5.0
-            : legend.length === 2
-              ? 5.8
-              : 7.2
-          : isWideWord
-            ? 5.6
-            : legend.length === 2
-              ? 6.4
-              : 7.8;
+        const fontSize = isWideWord
+          ? metrics2d.legendFontWide
+          : legend.length === 2
+            ? metrics2d.legendFont2
+            : metrics2d.legendFont1;
         targetCtx.save();
-        targetCtx.translate(x + w * 0.5, y + (h - 0.9) * 0.50);
+        targetCtx.translate(x + w * 0.5, y + topH * 0.50);
         if (isCatFacing) {
           targetCtx.rotate(Math.PI);
         }
         targetCtx.font = `700 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
-        targetCtx.fillStyle = press > 0.14 || isTailSelected
-          ? '#111214'
-          : key.accent === 'orange'
-            ? '#ffffff'
-            : '#2c2f36';
+        targetCtx.fillStyle = press > 0.14 || isTailSelected ? '#111214' : paint.ink;
         targetCtx.textAlign = 'center';
         targetCtx.textBaseline = 'middle';
-        targetCtx.fillText(legend, 0, 0);
+        targetCtx.fillText(legend, 0, 0, w * 0.92);
         targetCtx.restore();
       }
     };
@@ -7635,6 +7649,14 @@ export class KuroCatEngine {
       this.catBreed === 'dafeiyu' ? '#5cc8ff' : this.catBreed === 'ragdoll' ? '#7ac7ff' : '#c8f538';
     const pickerAccentSide =
       this.catBreed === 'dafeiyu' ? '#2563eb' : this.catBreed === 'ragdoll' ? '#4690d8' : '#8cb014';
+    const chassisFill = (g: CanvasRenderingContext2D): string | CanvasGradient => {
+      if (!theme.metallic2d) return theme.chassis2d;
+      const grad = g.createLinearGradient(-botHalfW, 0, botHalfW, 0);
+      grad.addColorStop(0, shadeHex(theme.chassis2d, 0.22));
+      grad.addColorStop(0.55, theme.chassis2d);
+      grad.addColorStop(1, shadeHex(theme.chassis2d, -0.18));
+      return grad;
+    };
 
     if (!this.tailPickerActive) {
       // Cache the entire static keyboard (chassis + Gaussian shadowBlur + all 65/108 unpressed keycaps & legends)
@@ -7644,7 +7666,7 @@ export class KuroCatEngine {
       const padMargin = 20;
       const cacheLogW = Math.ceil(botHalfW * 2 + padMargin * 2);
       const cacheLogH = Math.ceil(this.kbHeight + padMargin * 2);
-      const nextKey = `${this.keyboardLayout}|${this.whiteKeyboard}|${this.keyboardOrientation}|${this.kbWidth}|${this.kbHeight}|${cacheScale}|${this.chromaKeyBg ? 1 : 0}`;
+      const nextKey = `${this.keyboardLayout}|${theme.signature}|${this.keyboardOrientation}|${this.kbWidth}|${this.kbHeight}|${cacheScale}|${this.chromaKeyBg ? 1 : 0}`;
 
       if (!this.kbCacheCanvas || this.kbCacheKey !== nextKey) {
         if (!this.kbCacheCanvas) this.kbCacheCanvas = document.createElement('canvas');
@@ -7668,14 +7690,20 @@ export class KuroCatEngine {
           cg.fill();
           cg.restore();
 
-          cg.fillStyle = mac ? finish.shell : '#24262c';
+          cg.fillStyle = chassisFill(cg);
           cg.strokeStyle = '#363840';
           cg.lineWidth = 1.1;
           this.trapezoidPath(cg, topHalfW, botHalfW, -halfH, halfH, 6.5);
           cg.fill();
           cg.stroke();
 
-          cg.fillStyle = mac ? finish.plate : '#d4d6d1';
+          if (theme.bezel2d) {
+            cg.fillStyle = theme.bezel2d;
+            this.trapezoidPath(cg, topHalfW - 2.5, botHalfW - 2.5, -halfH + 2, halfH - 2, 5);
+            cg.fill();
+          }
+
+          cg.fillStyle = theme.plate2d;
           this.trapezoidPath(cg, topHalfW - 5, botHalfW - 5, -halfH + 4, halfH - 4, 3.5);
           cg.fill();
 
@@ -7710,14 +7738,20 @@ export class KuroCatEngine {
       ctx.fill();
       ctx.restore();
 
-      ctx.fillStyle = mac ? finish.shell : '#24262c';
+      ctx.fillStyle = chassisFill(ctx);
       ctx.strokeStyle = pickerAccentTop;
       ctx.lineWidth = 2.0;
       this.trapezoidPath(ctx, topHalfW, botHalfW, -halfH, halfH, 6.5);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = mac ? finish.plate : '#d4d6d1';
+      if (theme.bezel2d) {
+        ctx.fillStyle = theme.bezel2d;
+        this.trapezoidPath(ctx, topHalfW - 2.5, botHalfW - 2.5, -halfH + 2, halfH - 2, 5);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = theme.plate2d;
       this.trapezoidPath(ctx, topHalfW - 5, botHalfW - 5, -halfH + 4, halfH - 4, 3.5);
       ctx.fill();
 

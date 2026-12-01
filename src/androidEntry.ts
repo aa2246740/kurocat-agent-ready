@@ -8,8 +8,8 @@ import { BUILTIN_WEB_CATS } from '../website/src/builtinCats';
 import { catAudio } from './audio';
 import {
   getKeyboardLayout,
-  normalizeKeyboardLayout,
   resolveKeyByVk,
+  resolveLayoutKey,
   type KeyboardLayoutId,
 } from './keyboardLayout';
 import type { TreatFlavor, TreatStatusSnapshot } from './treatTypes';
@@ -353,7 +353,7 @@ function syncEngine3DState(prevSkinForHandover?: typeof currentSkin): void {
   }
   engine3d.setCollar(currentSkin.id === 'dafeiyu' ? 'none' : currentCollar);
   engine3d.setNameTag(buildCurrentNameTagConfig());
-  engine3d.setKeyboardConfig(lastLayout ?? '65', lastOrient ?? 'cat', false);
+  engine3d.setKeyboardConfig(lastLayout ?? '65', lastOrient ?? 'cat');
   engine3d.showKeyBubbles = currentShowBubbles;
   engine3d.setPrivacyMode(currentPrivacyMode);
   engine3d.setHeadphones(currentHeadphones && currentSkin.id !== 'dafeiyu');
@@ -504,7 +504,7 @@ function activateRenderEngine(prevSkinForHandover?: typeof currentSkin): void {
 }
 
 function computeKeySoundPan(vk: number): number {
-  const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(lastLayout ?? '65');
+  const kbLayout: KeyboardLayoutId = resolveLayoutKey(engine?.keyboardLayout ?? lastLayout);
   const spec = resolveKeyByVk(vk, kbLayout);
   if (!spec) return 0;
   const layout = getKeyboardLayout(kbLayout);
@@ -587,7 +587,7 @@ function applySettings(payload: AndroidSettingsPayload): void {
 
   const layout: KeyboardLayoutId =
     payload.keyboardLayout !== undefined
-      ? normalizeKeyboardLayout(payload.keyboardLayout)
+      ? resolveLayoutKey(payload.keyboardLayout)
       : (lastLayout ?? '65');
   const orient: KeyboardOrientation =
     payload.keyboardOrientation === 'viewer'

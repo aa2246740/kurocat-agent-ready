@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>KuroCat Layout Editor</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="toolbar">
+        <div class="toolbar-title">⌨️ KuroCat <span data-i18n="editor.title">Layout Editor</span></div>
+        <div class="toolbar-actions">
+          <button id="btn-new-blank" type="button" data-i18n="editor.newBlank">New blank</button>
+          <button id="btn-new-65" type="button" data-i18n="editor.new65">New 65%</button>
+          <button id="btn-new-108" type="button" data-i18n="editor.new108">New 108</button>
+          <button id="btn-import" type="button" data-i18n="editor.import">Import</button>
+          <button id="btn-export" type="button" data-i18n="editor.export">Export</button>
+          <button id="btn-undo" type="button" data-i18n="editor.undo">Undo</button>
+          <button id="btn-redo" type="button" data-i18n="editor.redo">Redo</button>
+          <button id="btn-save" class="primary" type="button" data-i18n="editor.save">Save</button>
+          <button id="btn-save-apply" class="primary" type="button" data-i18n="editor.saveApply">Save &amp; Use</button>
+          <button id="btn-close" type="button" data-i18n="editor.close">Close</button>
+        </div>
+      </header>
+
+      <aside class="sidebar">
+        <div class="panel-title" data-i18n="editor.layouts">Layouts</div>
+        <div id="layout-list" class="layout-list"></div>
+        <button id="btn-delete-layout" type="button" data-i18n="editor.deleteLayout">Delete layout</button>
+        <label class="field">
+          <span data-i18n="editor.name">Name</span>
+          <input id="layout-name" type="text" maxlength="40" />
+        </label>
+        <div id="draft-meta" class="meta"></div>
+      </aside>
+
+      <main class="stage">
+        <div class="stage-head">
+          <span id="board-info" class="meta"></span>
+          <span id="dirty-badge" class="badge hidden" data-i18n="editor.unsaved">Unsaved</span>
+        </div>
+        <svg id="board" xmlns="http://www.w3.org/2000/svg" aria-label="Keyboard layout editor"></svg>
+        <div class="stage-foot">
+          <button id="btn-add-key" type="button" data-i18n="editor.addKey">+ Key</button>
+          <button id="btn-duplicate-key" type="button" data-i18n="editor.duplicateKey">Duplicate</button>
+          <button id="btn-delete-key" type="button" data-i18n="editor.deleteKey">Delete key</button>
+          <span class="hint" data-i18n="editor.hint">Drag to move · drag corner to resize · Alt = 0.05U · arrows nudge</span>
+        </div>
+        <div id="validation" class="validation"></div>
+      </main>
+
+      <aside class="inspector">
+        <div class="panel-title" data-i18n="editor.inspector">Key</div>
+        <div id="key-empty" class="empty" data-i18n="editor.selectKey">Select a key</div>
+        <div id="key-form" class="hidden">
+          <label class="field">
+            <span>ID</span>
+            <input id="key-id" type="text" readonly />
+          </label>
+          <label class="field">
+            <span data-i18n="editor.label">Label</span>
+            <input id="key-label" type="text" maxlength="12" />
+          </label>
+          <label class="field">
+            <span data-i18n="editor.bubble">Bubble</span>
+            <input id="key-bubble" type="text" maxlength="12" />
+          </label>
+          <label class="field">
+            <span data-i18n="editor.accent">Accent</span>
+            <select id="key-accent">
+              <option value="normal">normal</option>
+              <option value="mod">mod</option>
+              <option value="orange">orange</option>
+            </select>
+          </label>
+          <div class="field">
+            <span data-i18n="editor.position">Position / size (U)</span>
+            <div class="grid-4">
+              <input id="key-x" type="number" step="0.05" min="0" max="24" />
+              <input id="key-y" type="number" step="0.05" min="0" max="8" />
+              <input id="key-w" type="number" step="0.05" min="0.25" max="10" />
+              <input id="key-h" type="number" step="0.05" min="0.25" max="4" />
+            </div>
+          </div>
+          <div class="field">
+            <span>VK</span>
+            <div id="vk-list" class="chips"></div>
+            <div class="inline">
+              <input id="vk-add" type="text" placeholder="0x41 / 65" maxlength="8" />
+              <button id="btn-add-vk" type="button" data-i18n="editor.add">Add</button>
+              <button id="btn-record-vk" type="button" data-i18n="editor.record">Record</button>
+            </div>
+            <p id="record-hint" class="hint hidden" data-i18n="editor.recordHint">Press a key…</p>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <dialog id="confirm-dialog">
+      <form method="dialog">
+        <p id="confirm-text"></p>
+        <div class="dialog-foot">
+          <button value="cancel" type="submit" data-i18n="editor.cancel">Cancel</button>
+          <button value="ok" type="submit" class="primary" data-i18n="editor.ok">OK</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="editor-toast" class="toast hidden" role="status"></div>
+
+    <dialog id="io-dialog">
+      <form method="dialog">
+        <div class="dialog-head">
+          <strong id="io-title">JSON</strong>
+          <button value="cancel" type="submit" data-i18n="editor.close">Close</button>
+        </div>
+        <textarea id="io-text" spellcheck="false"></textarea>
+        <div class="dialog-foot">
+          <button id="btn-io-apply" type="button" data-i18n="editor.apply">Apply</button>
+          <button id="btn-io-copy" type="button" data-i18n="editor.copy">Copy</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="/src/editor/main.ts"></script>
+  </body>
+</html>

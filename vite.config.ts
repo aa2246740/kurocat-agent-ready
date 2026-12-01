@@ -14,6 +14,7 @@ export default defineConfig({
         main: path.resolve(__dirname, 'index.html'),
         menu: path.resolve(__dirname, 'menu.html'),
         obs: path.resolve(__dirname, 'obs.html'),
+        layoutEditor: path.resolve(__dirname, 'layout-editor.html'),
       },
     },
   },

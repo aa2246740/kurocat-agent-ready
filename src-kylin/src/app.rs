@@ -12,7 +12,7 @@ use crate::config::{
 use crate::gtk_shell::{self, GtkWindowManager, WindowCreateOptions};
 use crate::handover_stage::{self, HandoverStage};
 use crate::linux_webview::{build_linux_input_region_shape, LinuxInputRegionSpec};
-use crate::{game_detect, gamepad, input_hook, mcp, obs, privacy, tray, updater};
+use crate::{game_detect, gamepad, input_hook, layouts, mcp, obs, privacy, tray, updater};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,12 +22,6 @@ use tauri::{
     AppHandle, Emitter, Listener, LogicalSize, Manager, PhysicalPosition, WebviewWindow,
 };
 
-pub const BASE_WIDTH: f64 = 420.0;
-pub const BASE_HEIGHT: f64 = 440.0;
-pub const BASE_WIDTH_98: f64 = 480.0;
-pub const BASE_HEIGHT_98: f64 = 450.0;
-pub const BASE_WIDTH_108: f64 = 540.0;
-pub const BASE_HEIGHT_108: f64 = 456.0;
 pub const MIN_WINDOW_WIDTH: f64 = 100.0;
 pub const MIN_WINDOW_HEIGHT: f64 = 100.0;
 const SIDE_MENU_LOGICAL_W: f64 = 298.0;
@@ -38,11 +32,8 @@ const PERIODIC_WEBVIEW_TRIM_MIN_INTERVAL_SECS: u64 = 90;
 const PERIODIC_WEBVIEW_TRIM_INPUT_QUIET_MS: u64 = 2_500;
 
 pub fn base_dimensions(layout: &str) -> (f64, f64) {
-    match layout {
-        "108" => (BASE_WIDTH_108, BASE_HEIGHT_108),
-        "98" => (BASE_WIDTH_98, BASE_HEIGHT_98),
-        _ => (BASE_WIDTH, BASE_HEIGHT),
-    }
+    let metrics = layouts::metrics_for_id(layout);
+    (metrics.window_w, metrics.window_h)
 }
 
 pub fn window_dimensions(layout: &str, scale: f64) -> (f64, f64) {
@@ -90,6 +81,7 @@ struct AdminStatus {
 struct PetRuntimeStatus {
     visible: bool,
     paused_guard: bool,
+    renderer_3d: bool,
 }
 
 pub struct AppState {
@@ -108,6 +100,7 @@ pub struct AppState {
     pub paused_guard: Arc<AtomicBool>,
     pub peek_edge: Arc<Mutex<String>>,
     pub peek_preview_edge: Arc<Mutex<String>>,
+    pub pet_renderer_3d: Arc<AtomicBool>,
     pub bridge: Arc<BridgeServer>,
     pub win_mgr: Arc<GtkWindowManager>,
     pub icon_path: String,
@@ -133,9 +126,11 @@ pub fn is_pet_visible(app: &AppHandle) -> bool {
 }
 
 fn current_pet_runtime_status(app: &AppHandle) -> PetRuntimeStatus {
+    let state = app.state::<AppState>();
     PetRuntimeStatus {
         visible: is_pet_visible(app),
-        paused_guard: app.state::<AppState>().paused_guard.load(Ordering::SeqCst),
+        paused_guard: state.paused_guard.load(Ordering::SeqCst),
+        renderer_3d: state.pet_renderer_3d.load(Ordering::SeqCst),
     }
 }
 
@@ -872,6 +867,8 @@ fn should_cancel_handover_stage_on_settings_change(
 }
 
 pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
+    let _io = config::settings_io_lock();
+    let committed = load_settings();
     let state = app.state::<AppState>();
     patch.scale = patch.scale.clamp(0.20, 1.50);
     patch.opacity = config::normalize_opacity(patch.opacity);
@@ -985,6 +982,9 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
             patch.x = s.x;
             patch.y = s.y;
         }
+        // Skin/finish are owned by the dedicated skin command; committed disk
+        // values survive an MCP save that already landed.
+        patch.keyboard_skins = committed.keyboard_skins.clone();
         *s = patch.clone();
         save_settings(&s);
     }
@@ -1601,7 +1601,8 @@ pub fn quit_app(app: &AppHandle) {
 fn reload_and_emit_all(app: &AppHandle) {
     let cats = all_cats();
     let state = app.state::<AppState>();
-
+    // Read and install under one state lock so a skin save cannot commit
+    // between the disk read and the state assignment.
     let (disk_settings, size_changed, top_changed, hide_pet_changed, live_needs_sync) = {
         let mut s = state.settings.lock().unwrap();
         let disk_settings = load_settings();
@@ -1724,17 +1725,35 @@ fn is_over_interactive_silhouette(rx: f64, ry: f64, layout: &str, peek_edge: &st
         let over_cat = dx * dx + dy * dy <= 1.0;
         return (over_cat, over_cat);
     }
-    let (cat_cx, cat_rx, tail_max_x, desk_min_x, desk_max_x, desk_max_y) = match layout {
-        "108" => (0.51, 0.21, 0.85, 0.04, 0.96, 0.95),
-        "98" => (0.495, 0.23, 0.875, 0.05, 0.96, 0.94),
-        _ => (0.48, 0.25, 0.90, 0.06, 0.95, 0.94),
+    let (
+        cat_cx,
+        cat_rx,
+        tail_x0,
+        tail_max_x,
+        desk_min_x,
+        desk_min_y,
+        desk_max_x,
+        desk_max_y,
+        tail_y0,
+        tail_y1,
+    ) = match layout {
+        "108" => (0.51, 0.21, 0.64, 0.85, 0.04, 0.65, 0.96, 0.95, 0.48, 0.72),
+        "98" => (0.495, 0.23, 0.64, 0.875, 0.05, 0.65, 0.96, 0.94, 0.48, 0.72),
+        "65" | "macbook" => (0.48, 0.25, 0.64, 0.90, 0.06, 0.65, 0.95, 0.94, 0.48, 0.72),
+        _ => {
+            let sil = layouts::metrics_for_id(layout).silhouette;
+            (
+                sil.cat_cx, sil.cat_rx, sil.tail_x0, sil.tail_x1, sil.desk_x0, sil.desk_y0,
+                sil.desk_x1, sil.desk_y1, sil.tail_y0, sil.tail_y1,
+            )
+        }
     };
     let dx = (rx - cat_cx) / cat_rx;
     let dy = (ry - 0.49) / 0.27;
     let in_cat_body = dx * dx + dy * dy <= 1.0;
-    let in_tail = rx >= 0.64 && rx <= tail_max_x && ry >= 0.48 && ry <= 0.72;
+    let in_tail = rx >= tail_x0 && rx <= tail_max_x && ry >= tail_y0 && ry <= tail_y1;
     let over_cat = in_cat_body || in_tail;
-    let in_desk = rx >= desk_min_x && rx <= desk_max_x && ry >= 0.65 && ry <= desk_max_y;
+    let in_desk = rx >= desk_min_x && rx <= desk_max_x && ry >= desk_min_y && ry <= desk_max_y;
     (over_cat, over_cat || in_desk)
 }
 
@@ -1782,6 +1801,8 @@ fn start_hit_test_loop(app: AppHandle) {
             let mut last_effective_locked = false;
             let mut last_cursor_emit = Instant::now() - Duration::from_secs(1);
             let mut last_region_spec: Option<LinuxInputRegionSpec> = None;
+            let mut hit_layout_id = String::new();
+            let mut hit_metrics = layouts::metrics_for_id("65");
             let mut unix_last_rdp_check = Instant::now() - Duration::from_secs(5);
             let mut unix_yielded_rdp = false;
             let mut sleep_ms: u64 = 25;
@@ -1825,12 +1846,10 @@ fn start_hit_test_loop(app: AppHandle) {
                         s.render_mode == "2d" || s.cat_breed == "dafeiyu",
                     )
                 };
-                let layout_static: &'static str = match layout_str.as_str() {
-                    "108" => "108",
-                    "98" => "98",
-                    "macbook" => "macbook",
-                    _ => "65",
-                };
+                if layout_str != hit_layout_id {
+                    hit_metrics = layouts::metrics_for_id(&layout_str);
+                    hit_layout_id = layout_str.clone();
+                }
                 let peek_str = state
                     .peek_edge
                     .lock()
@@ -1924,7 +1943,8 @@ fn start_hit_test_loop(app: AppHandle) {
                     win_log_h,
                     full_capture: is_drag || is_treat,
                     locked: effective_locked && !is_treat,
-                    layout: layout_static,
+                    layout: layout_str.clone(),
+                    layouts_stamp: layouts::layouts_file_stamp(),
                     scale_millis: (scale.clamp(0.20, 1.50) * 1000.0).round() as u16,
                     peek_edge: peek_static,
                     banner_open: is_banner,
@@ -1962,7 +1982,7 @@ fn start_hit_test_loop(app: AppHandle) {
                 let ry = (cy - pet_y) as f64 / stage_h;
                 let inside = (0.0..=1.0).contains(&rx) && (0.0..=1.0).contains(&ry);
 
-                let (bw, bh) = base_dimensions(layout_static);
+                let (bw, bh) = (hit_metrics.window_w, hit_metrics.window_h);
                 let stage_log_w_f = (stage_w / sf).max(1.0);
                 let stage_log_h_f = (stage_h / sf).max(1.0);
                 let (pet_rx, pet_ry) = if is_2d_stage {
@@ -1979,12 +1999,12 @@ fn start_hit_test_loop(app: AppHandle) {
 
                 let (raw_over_cat, _) = if peek_static == "left" || peek_static == "right" {
                     if inside {
-                        is_over_interactive_silhouette(rx, ry, layout_static, peek_static)
+                        is_over_interactive_silhouette(rx, ry, &layout_str, peek_static)
                     } else {
                         (false, false)
                     }
                 } else if inside_pet {
-                    is_over_interactive_silhouette(pet_rx, pet_ry, layout_static, peek_static)
+                    is_over_interactive_silhouette(pet_rx, pet_ry, &layout_str, peek_static)
                 } else {
                     (false, false)
                 };
@@ -2115,6 +2135,13 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
             let status = current_pet_runtime_status(app);
             IpcReply::Json(serde_json::to_string(&status).unwrap_or_else(|_| "{}".into()))
         }
+        "report_pet_renderer" => {
+            let is_3d = args.get("is3d").and_then(|v| v.as_bool()).unwrap_or(false);
+            if state.pet_renderer_3d.swap(is_3d, Ordering::SeqCst) != is_3d {
+                let _ = app.emit("kuro-renderer-mode", is_3d);
+            }
+            json_ok(Value::Null)
+        }
         "set_pet_visible_from_menu" => {
             let visible = args
                 .get("visible")
@@ -2188,6 +2215,44 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 }
                 Err(e) => IpcReply::Error(format!("Invalid settings payload: {}", e)),
             }
+        }
+        "set_keyboard_skin" => {
+            let layout_id = args
+                .get("layoutId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let op: config::KeyboardSkinOp =
+                match serde_json::from_value(args.get("op").cloned().unwrap_or(Value::Null)) {
+                    Ok(op) => op,
+                    Err(error) => return IpcReply::Error(format!("Invalid skin operation: {error}")),
+                };
+            let _io = config::settings_io_lock();
+            let updated = {
+                let mut s = state.settings.lock().unwrap();
+                let mut candidate = load_settings();
+                if config::is_custom_keyboard_layout_id(&layout_id)
+                    && !layouts::layout_exists(&layout_id)
+                {
+                    return IpcReply::Error("Keyboard layout no longer exists".to_string());
+                }
+                if let Err(error) =
+                    config::apply_keyboard_skin_op(&mut candidate.keyboard_skins, &layout_id, &op)
+                {
+                    return IpcReply::Error(error);
+                }
+                candidate.keyboard_skins =
+                    config::normalize_keyboard_skins(candidate.keyboard_skins);
+                if let Err(error) = try_save_settings(&candidate) {
+                    return IpcReply::Error(format!("保存键盘外皮失败: {error}"));
+                }
+                s.keyboard_skins = candidate.keyboard_skins;
+                s.clone()
+            };
+            tray::sync_tray_from_app(app);
+            let _ = app.emit("kuro-settings", updated.clone());
+            IpcReply::Json(serde_json::to_string(&updated).unwrap_or_else(|_| "{}".into()))
         }
         "set_autostart_mode" => {
             let autostart = args
@@ -2344,21 +2409,18 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 .get("keyIds")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
-            let mut updated = {
-                let s = state.settings.lock().unwrap();
+            let _io = config::settings_io_lock();
+            let updated = {
+                let mut s = state.settings.lock().unwrap();
+                let mut candidate = s.clone();
+                candidate.tail_key_mode = "custom".to_string();
+                candidate.tail_key_ids = normalize_tail_key_ids(&key_ids);
+                if let Err(error) = try_save_settings(&candidate) {
+                    return IpcReply::Error(format!("保存自定义尾巴按键失败: {error}"));
+                }
+                *s = candidate;
                 s.clone()
             };
-            updated.tail_key_mode = "custom".to_string();
-            updated.tail_key_ids = normalize_tail_key_ids(&key_ids);
-            if let Err(error) = try_save_settings(&updated) {
-                return IpcReply::Error(format!("保存自定义尾巴按键失败: {error}"));
-            }
-            {
-                let mut s = state.settings.lock().unwrap();
-                s.tail_key_mode = updated.tail_key_mode.clone();
-                s.tail_key_ids = updated.tail_key_ids.clone();
-                updated = s.clone();
-            }
             tray::sync_tray_from_app(app);
             let _ = app.emit("kuro-settings", updated.clone());
             IpcReply::Json(serde_json::to_string(&updated).unwrap_or_else(|_| "{}".into()))
@@ -2517,6 +2579,7 @@ pub fn handle_window_event(app: &AppHandle, label: &str, kind: i32) -> bool {
 }
 
 pub fn run_kylin_app() -> Result<(), String> {
+    layouts::set_custom_layouts_enabled(false);
     let app = AppHandle::new();
     let app_for_win_ev = app.clone();
     let app_for_tray = app.clone();
@@ -2588,6 +2651,7 @@ pub fn run_kylin_app() -> Result<(), String> {
         paused_guard: paused_arc.clone(),
         peek_edge: Arc::new(Mutex::new("none".to_string())),
         peek_preview_edge: Arc::new(Mutex::new("none".to_string())),
+        pet_renderer_3d: Arc::new(AtomicBool::new(false)),
         bridge: bridge.clone(),
         win_mgr: win_mgr.clone(),
         icon_path: icon_path.clone(),

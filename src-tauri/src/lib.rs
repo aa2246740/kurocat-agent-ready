@@ -9,6 +9,7 @@ mod gamepad;
 mod handover_stage;
 mod i18n;
 mod input_hook;
+mod layouts;
 mod linux_webview;
 #[cfg(any(target_os = "macos", test))]
 mod mac_keycodes;
@@ -44,12 +45,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Listener, LogicalSize, Manager, PhysicalPosition, Size, State};
 
-pub const BASE_WIDTH: f64 = 420.0;
-pub const BASE_HEIGHT: f64 = 440.0;
-pub const BASE_WIDTH_98: f64 = 480.0;
-pub const BASE_HEIGHT_98: f64 = 450.0;
-pub const BASE_WIDTH_108: f64 = 540.0;
-pub const BASE_HEIGHT_108: f64 = 456.0;
 pub const MIN_WINDOW_WIDTH: f64 = 100.0;
 pub const MIN_WINDOW_HEIGHT: f64 = 100.0;
 #[cfg(windows)]
@@ -58,11 +53,8 @@ pub const WIN7_MIN_WINDOW_WIDTH: f64 = 260.0;
 pub const WIN7_MIN_WINDOW_HEIGHT: f64 = 410.0;
 
 pub fn base_dimensions(layout: &str) -> (f64, f64) {
-    match layout {
-        "108" => (BASE_WIDTH_108, BASE_HEIGHT_108),
-        "98" => (BASE_WIDTH_98, BASE_HEIGHT_98),
-        _ => (BASE_WIDTH, BASE_HEIGHT),
-    }
+    let metrics = layouts::metrics_for_id(layout);
+    (metrics.window_w, metrics.window_h)
 }
 
 pub fn window_dimensions(layout: &str, scale: f64) -> (f64, f64) {
@@ -476,6 +468,39 @@ fn compute_anchored_resize_pos(
         "left" => (old_x, old_y + (old_h - new_h) / 2),
         "right" => (old_x + old_w - new_w, old_y + (old_h - new_h) / 2),
         _ => (old_x + old_w - new_w, old_y + old_h - new_h),
+    }
+}
+
+/// Resizes the main window to the latest committed layout/scale and returns that revision.
+/// Retries a few times when another writer commits while the window is being resized.
+fn resize_to_committed_settings(app: &AppHandle, state: &AppState) -> AppSettings {
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let (layout, scale) = {
+            let settings = state.settings.lock().unwrap();
+            (settings.keyboard_layout.clone(), settings.scale)
+        };
+        let new_pos = app.get_webview_window("main").and_then(|win| {
+            resize_window_anchored_bottom_right(&win, &layout, scale)
+        });
+        let mut settings = state.settings.lock().unwrap();
+        if settings.keyboard_layout == layout && settings.scale == scale {
+            if let Some((nx, ny)) = new_pos {
+                settings.x = Some(nx);
+                settings.y = Some(ny);
+                save_settings(&settings);
+            }
+            return settings.clone();
+        }
+        let latest = settings.clone();
+        drop(settings);
+        if attempts >= 4
+            || app.get_webview_window("main").is_none()
+            || (latest.keyboard_layout == layout && (latest.scale - scale).abs() < 1e-9)
+        {
+            return latest;
+        }
     }
 }
 
@@ -1109,6 +1134,8 @@ pub struct AppState {
     pub paused_guard: Arc<AtomicBool>,
     pub peek_edge: Arc<Mutex<String>>,
     pub peek_preview_edge: Arc<Mutex<String>>,
+    pub active_layout: Arc<Mutex<layouts::LayoutMetrics>>,
+    pub pet_renderer_3d: Arc<AtomicBool>,
 }
 
 /// Shared Chromium / WebView2 lean runtime flags.
@@ -1654,6 +1681,8 @@ fn should_cancel_handover_stage_on_settings_change(
 #[tauri::command]
 async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _io = config::settings_io_lock();
+        let committed = load_settings();
         let state = app.state::<AppState>();
         patch.scale = patch.scale.clamp(0.20, 1.50);
         patch.opacity = config::normalize_opacity(patch.opacity);
@@ -1678,6 +1707,18 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
         }
         patch.live_chroma_color = config::normalize_live_chroma_color(&patch.live_chroma_color);
         patch.keyboard_layout = normalize_keyboard_layout(&patch.keyboard_layout);
+        let current_layout = state.settings.lock().unwrap().keyboard_layout.clone();
+        if patch.keyboard_layout != current_layout
+            && layouts::is_custom_layout_id(&patch.keyboard_layout)
+            && !layouts::layout_exists(&patch.keyboard_layout)
+        {
+            patch.keyboard_layout = current_layout;
+        }
+        let previous_metrics = *state.active_layout.lock().unwrap();
+        let next_metrics = layouts::metrics_for_id(&patch.keyboard_layout);
+        let metrics_changed = previous_metrics.window_w != next_metrics.window_w
+            || previous_metrics.window_h != next_metrics.window_h;
+        *state.active_layout.lock().unwrap() = next_metrics;
         patch.keyboard_orientation = normalize_keyboard_orientation(&patch.keyboard_orientation);
         patch.tail_key_mode = normalize_tail_key_mode(&patch.tail_key_mode);
         patch.tail_key_ids = normalize_tail_key_ids(&patch.tail_key_ids);
@@ -1751,8 +1792,9 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
             set_pet_visible(&app, !next_hide_pet);
         }
 
-        let size_changed =
-            (patch.scale - prev_scale).abs() > 0.005 || patch.keyboard_layout != prev_layout;
+        let size_changed = (patch.scale - prev_scale).abs() > 0.005
+            || patch.keyboard_layout != prev_layout
+            || metrics_changed;
         #[cfg(windows)]
         if win_needs_win7_ulw() {
             win7_layered::set_opacity(patch.opacity);
@@ -1762,18 +1804,7 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
         {
             set_pet_always_on_top_with_yield(&app, patch.always_on_top, patch.yield_on_fullscreen);
         }
-        if let Some(win) = app.get_webview_window("main") {
-            if size_changed {
-                if let Some((nx, ny)) =
-                    resize_window_anchored_bottom_right(&win, &patch.keyboard_layout, patch.scale)
-                {
-                    patch.x = Some(nx);
-                    patch.y = Some(ny);
-                }
-            }
-        }
-
-        let to_save = {
+        {
             let mut s = state.settings.lock().unwrap();
             #[cfg(target_os = "macos")]
             {
@@ -1795,24 +1826,38 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
                     patch.y = s.y;
                 }
             }
+            // Skin/finish are owned by `set_keyboard_skin`; take the committed
+            // values so an MCP save that already hit disk is never rolled back.
+            patch.keyboard_skins = committed.keyboard_skins.clone();
             *s = patch.clone();
-            s.clone()
-        };
-        save_settings(&to_save);
-
-        let live_needs_sync = patch.live_capture_enabled != prev_live_enabled
-            || (patch.live_capture_enabled && patch.keyboard_layout != prev_layout)
-            || (patch.live_capture_enabled && app.get_webview_window("live").is_none());
-        if live_needs_sync {
-            sync_live_capture_window(&app, patch.live_capture_enabled, &patch.keyboard_layout);
+            // Write inside the lock so a concurrent skin save cannot slip
+            // between the snapshot and the disk commit.
+            save_settings(&s);
         }
-        let _ = app.emit("kuro-settings", patch.clone());
-        if patch.language != prev_language {
+        if size_changed {
+            let _ = resize_to_committed_settings(&app, &state);
+        }
+        let final_settings = state.settings.lock().unwrap().clone();
+
+        let live_needs_sync = final_settings.live_capture_enabled != prev_live_enabled
+            || (final_settings.live_capture_enabled
+                && final_settings.keyboard_layout != prev_layout)
+            || (final_settings.live_capture_enabled && metrics_changed)
+            || (final_settings.live_capture_enabled && app.get_webview_window("live").is_none());
+        if live_needs_sync {
+            sync_live_capture_window(
+                &app,
+                final_settings.live_capture_enabled,
+                &final_settings.keyboard_layout,
+            );
+        }
+        let _ = app.emit("kuro-settings", final_settings.clone());
+        if final_settings.language != prev_language {
             tray::refresh_tray_language(&app);
-        } else if patch.pause_hotkey != prev_pause_hotkey {
+        } else if final_settings.pause_hotkey != prev_pause_hotkey {
             tray::refresh_tray_menu(&app);
         } else {
-            let patch_for_tray = patch.clone();
+            let patch_for_tray = final_settings.clone();
             let _ = app.run_on_main_thread(move || {
                 tray::sync_checkmarks(&patch_for_tray);
             });
@@ -1820,7 +1865,7 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
         if size_changed {
             reposition_context_menu_if_open(&app);
         }
-        patch
+        final_settings
     })
     .await
     .map_err(|e| e.to_string())
@@ -1859,6 +1904,47 @@ pub(crate) fn apply_autostart_and_sync(
             Err(err.message)
         }
     }
+}
+
+/// Atomic skin write: unlike a full settings snapshot this can never roll back
+/// a layout/orientation change made from the tray or MCP while the editor saves.
+#[tauri::command]
+async fn set_keyboard_skin(
+    app: AppHandle,
+    layout_id: String,
+    op: config::KeyboardSkinOp,
+) -> Result<AppSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<AppSettings, String> {
+        let _io = config::settings_io_lock();
+        let state = app.state::<AppState>();
+        let updated = {
+            let mut s = state.settings.lock().unwrap();
+            // Start from committed settings so this write can only change the
+            // requested layout's skin library and never roll back another
+            // source (layout, orientation, MCP) that already hit disk.
+            let mut candidate = load_settings();
+            let layout_id = layout_id.trim();
+            if config::is_custom_keyboard_layout_id(layout_id)
+                && !layouts::layout_exists(layout_id)
+            {
+                return Err("Keyboard layout no longer exists".to_string());
+            }
+            config::apply_keyboard_skin_op(&mut candidate.keyboard_skins, layout_id, &op)?;
+            candidate.keyboard_skins =
+                config::normalize_keyboard_skins(candidate.keyboard_skins);
+            try_save_settings(&candidate)
+                .map_err(|error| format!("保存键盘外皮失败: {error}"))?;
+            // Only the edited fields reach live state; the watcher applies any
+            // other disk changes through the normal reconciliation path.
+            s.keyboard_skins = candidate.keyboard_skins;
+            s.clone()
+        };
+        tray::sync_checkmarks(&updated);
+        let _ = app.emit("kuro-settings", updated.clone());
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2493,6 +2579,8 @@ fn close_context_menu_inner(app: &AppHandle) {
 struct PetRuntimeStatus {
     visible: bool,
     paused_guard: bool,
+    /// The pet window's active renderer (false = 2D, including DaFeiYu, Win7 and WebGL fallbacks).
+    renderer_3d: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -2513,15 +2601,28 @@ pub struct DisplaySelectorState {
 }
 
 fn current_pet_runtime_status(app: &AppHandle) -> PetRuntimeStatus {
+    let state = app.state::<AppState>();
     PetRuntimeStatus {
         visible: is_pet_visible(app),
-        paused_guard: app.state::<AppState>().paused_guard.load(Ordering::SeqCst),
+        paused_guard: state.paused_guard.load(Ordering::SeqCst),
+        renderer_3d: state.pet_renderer_3d.load(Ordering::SeqCst),
     }
 }
 
 #[tauri::command]
 fn get_pet_runtime_status(app: AppHandle) -> PetRuntimeStatus {
     current_pet_runtime_status(&app)
+}
+
+/// Called by the pet window whenever it switches its active renderer, so the
+/// settings menu can resolve keycap colours from the palette actually on screen.
+#[tauri::command]
+fn report_pet_renderer(app: AppHandle, is_3d: bool) {
+    let state = app.state::<AppState>();
+    if state.pet_renderer_3d.swap(is_3d, Ordering::SeqCst) == is_3d {
+        return;
+    }
+    let _ = app.emit("kuro-renderer-mode", is_3d);
 }
 
 #[tauri::command]
@@ -2774,21 +2875,20 @@ async fn save_tail_picker_selection(
     key_ids: Vec<String>,
 ) -> Result<AppSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _io = config::settings_io_lock();
         let state = app.state::<AppState>();
-        let mut updated = {
-            let settings = state.settings.lock().unwrap();
+        let updated = {
+            // Hold the state lock across candidate/save/assign so a native
+            // layout write cannot land between the snapshot and the commit.
+            let mut settings = state.settings.lock().unwrap();
+            let mut candidate = settings.clone();
+            candidate.tail_key_mode = "custom".to_string();
+            candidate.tail_key_ids = normalize_tail_key_ids(&key_ids);
+            try_save_settings(&candidate)
+                .map_err(|error| format!("保存自定义尾巴按键失败: {error}"))?;
+            *settings = candidate;
             settings.clone()
         };
-        updated.tail_key_mode = "custom".to_string();
-        updated.tail_key_ids = normalize_tail_key_ids(&key_ids);
-        try_save_settings(&updated)
-            .map_err(|error| format!("保存自定义尾巴按键失败: {error}"))?;
-        {
-            let mut settings = state.settings.lock().unwrap();
-            settings.tail_key_mode = updated.tail_key_mode.clone();
-            settings.tail_key_ids = updated.tail_key_ids.clone();
-            updated = settings.clone();
-        }
         let _ = app.emit("kuro-settings", updated.clone());
         Ok(updated)
     })
@@ -4224,14 +4324,20 @@ pub fn reload_and_emit_all(app: &AppHandle) {
     ) = {
         let mut s = state.settings.lock().unwrap();
         let disk_settings = load_settings();
+        let prev_metrics = *state.active_layout.lock().unwrap();
+        let next_metrics = layouts::metrics_for_id(&disk_settings.keyboard_layout);
+        let metrics_changed = prev_metrics.window_w != next_metrics.window_w
+            || prev_metrics.window_h != next_metrics.window_h;
         let sc = (s.scale - disk_settings.scale).abs() > 0.01
-            || s.keyboard_layout != disk_settings.keyboard_layout;
+            || s.keyboard_layout != disk_settings.keyboard_layout
+            || metrics_changed;
         let tc = s.always_on_top != disk_settings.always_on_top
             || s.yield_on_fullscreen != disk_settings.yield_on_fullscreen;
         let hpc = should_hide_desktop_pet(&s) != should_hide_desktop_pet(&disk_settings);
         let lns = s.live_capture_enabled != disk_settings.live_capture_enabled
             || (disk_settings.live_capture_enabled
-                && s.keyboard_layout != disk_settings.keyboard_layout);
+                && s.keyboard_layout != disk_settings.keyboard_layout)
+            || (disk_settings.live_capture_enabled && metrics_changed);
         let lc = s.language != disk_settings.language;
         #[cfg(target_os = "macos")]
         let display_changed = s.display_id != disk_settings.display_id;
@@ -4240,6 +4346,7 @@ pub fn reload_and_emit_all(app: &AppHandle) {
         #[cfg(all(not(windows), not(target_os = "macos")))]
         let display_changed = false;
         *s = disk_settings.clone();
+        *state.active_layout.lock().unwrap() = next_metrics;
         (disk_settings, sc, tc, display_changed, hpc, lns, lc)
     };
     state
@@ -4319,12 +4426,14 @@ fn start_storage_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         let c_path = cats_path();
         let s_path = config_path();
+        let l_path = layouts::layouts_path();
         #[cfg(unix)]
         let wake_path = config::app_data_dir().join("kurocat.wake");
         #[cfg(unix)]
         let mut last_wake_m = file_mtime(&wake_path);
         let mut last_cats_m = file_mtime(&c_path);
         let mut last_settings_m = file_mtime(&s_path);
+        let mut last_layouts_m = file_mtime(&l_path);
 
         loop {
             std::thread::sleep(Duration::from_millis(400));
@@ -4342,9 +4451,15 @@ fn start_storage_watcher(app: AppHandle) {
             }
             let cur_c = file_mtime(&c_path);
             let cur_s = file_mtime(&s_path);
-            if cur_c != last_cats_m || cur_s != last_settings_m {
+            let cur_l = file_mtime(&l_path);
+            if cur_c != last_cats_m || cur_s != last_settings_m || cur_l != last_layouts_m {
+                let layouts_changed = cur_l != last_layouts_m;
                 last_cats_m = cur_c;
                 last_settings_m = cur_s;
+                last_layouts_m = cur_l;
+                if layouts_changed {
+                    emit_keyboard_layouts(&app, &layouts::load_layouts());
+                }
                 reload_and_emit_all(&app);
             }
         }
@@ -4374,6 +4489,7 @@ pub fn apply_scale_and_save(app: &AppHandle, scale: f64) {
 pub fn apply_keyboard_layout_and_save(app: &AppHandle, layout: &str) {
     let normalized = normalize_keyboard_layout(layout);
     let state = app.state::<AppState>();
+    *state.active_layout.lock().unwrap() = layouts::metrics_for_id(&normalized);
     let cur_scale = { state.settings.lock().unwrap().scale };
     let new_pos = app
         .get_webview_window("main")
@@ -4392,6 +4508,225 @@ pub fn apply_keyboard_layout_and_save(app: &AppHandle, layout: &str) {
         sync_live_capture_window(app, true, &updated.keyboard_layout);
     }
     let _ = app.emit("kuro-settings", updated);
+}
+
+fn emit_keyboard_layouts(app: &AppHandle, file: &layouts::LayoutsFile) {
+    let _ = app.emit("kuro-layouts", file);
+    if let Ok(json) = serde_json::to_string(file) {
+        obs::broadcast_raw("layouts", &json);
+    }
+}
+
+#[tauri::command]
+fn get_keyboard_layouts() -> layouts::LayoutsFile {
+    layouts::load_layouts()
+}
+
+#[tauri::command]
+async fn save_custom_keyboard_layout(
+    app: AppHandle,
+    layout: serde_json::Value,
+    expected_revision: Option<u64>,
+    expected_hash: Option<String>,
+) -> Result<layouts::LayoutsFile, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _io = config::settings_io_lock();
+        let state = app.state::<AppState>();
+        let parsed: layouts::CustomLayout =
+            serde_json::from_value(layout).map_err(|error| format!("invalid layout: {error}"))?;
+        let layout_id = parsed.id.trim().to_ascii_lowercase();
+        let file = layouts::upsert_layout(parsed, expected_revision, expected_hash)?;
+        emit_keyboard_layouts(&app, &file);
+        let active_id = state.settings.lock().unwrap().keyboard_layout.clone();
+        if active_id == layout_id {
+            *state.active_layout.lock().unwrap() = layouts::metrics_for_id(&layout_id);
+            let updated = resize_to_committed_settings(&app, &state);
+            if updated.live_capture_enabled {
+                sync_live_capture_window(&app, true, &updated.keyboard_layout);
+            }
+            let _ = app.emit("kuro-settings", updated);
+        }
+        Ok(file)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn delete_keyboard_layout(
+    app: AppHandle,
+    id: String,
+    expected_revision: Option<u64>,
+    expected_hash: Option<String>,
+) -> Result<layouts::LayoutsFile, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _io = config::settings_io_lock();
+        let state = app.state::<AppState>();
+        let id = id.trim().to_ascii_lowercase();
+        let (previous_layouts, file) =
+            layouts::delete_layout_with_snapshot(&id, expected_revision, expected_hash)?;
+        emit_keyboard_layouts(&app, &file);
+        let (was_active, skins_changed, save_error, previous_settings) = {
+            let mut settings = state.settings.lock().unwrap();
+            let previous_settings = settings.clone();
+            let was_active = settings.keyboard_layout == id;
+            if was_active {
+                settings.keyboard_layout = "65".to_string();
+                *state.active_layout.lock().unwrap() = layouts::metrics_for_id("65");
+            }
+            let skins_changed = settings.keyboard_skins.remove_layout(&id);
+            let save_error = if was_active || skins_changed {
+                try_save_settings(&settings).err()
+            } else {
+                None
+            };
+            (was_active, skins_changed, save_error, previous_settings)
+        };
+        if let Some(error) = save_error {
+            // Restore only while the layout file still reflects the deletion;
+            // the read/compare/write runs under the layouts lock so an edit
+            // between the check and the restore cannot be overwritten.
+            let rolled_back =
+                layouts::restore_snapshot_if_unchanged(&file, previous_layouts)
+                    .unwrap_or(false);
+            if rolled_back {
+                emit_keyboard_layouts(&app, &layouts::load_layouts());
+                let restored = {
+                    let mut settings = state.settings.lock().unwrap();
+                    if was_active {
+                        settings.keyboard_layout = previous_settings.keyboard_layout.clone();
+                    }
+                    if let Some(store) = previous_settings.keyboard_skins.0.get(&id) {
+                        settings.keyboard_skins.0.insert(id.clone(), store.clone());
+                    }
+                    settings.clone()
+                };
+                *state.active_layout.lock().unwrap() =
+                    layouts::metrics_for_id(&restored.keyboard_layout);
+                tray::sync_checkmarks(&restored);
+                let _ = app.emit("kuro-settings", restored);
+                return Err(format!(
+                    "layout deletion rolled back after settings save failure: {error}"
+                ));
+            }
+            // The deletion stands. Keep the cleaned memory and retry the
+            // settings write so a transient failure heals now.
+            let persisted = {
+                let settings = state.settings.lock().unwrap();
+                try_save_settings(&settings).is_ok()
+            };
+            if persisted {
+                // Fall through to the normal success path below.
+            } else {
+                if was_active {
+                    let updated = resize_to_committed_settings(&app, &state);
+                    if updated.live_capture_enabled {
+                        sync_live_capture_window(&app, true, &updated.keyboard_layout);
+                    }
+                    tray::sync_checkmarks(&updated);
+                    let _ = app.emit("kuro-settings", updated);
+                } else {
+                    let updated = state.settings.lock().unwrap().clone();
+                    let _ = app.emit("kuro-settings", updated);
+                }
+                return Err(format!("layout deleted, but settings save failed: {error}"));
+            }
+        }        if was_active {
+            let updated = resize_to_committed_settings(&app, &state);
+            if updated.live_capture_enabled {
+                sync_live_capture_window(&app, true, &updated.keyboard_layout);
+            }
+            tray::sync_checkmarks(&updated);
+            let _ = app.emit("kuro-settings", updated);
+        } else if skins_changed {
+            let updated = state.settings.lock().unwrap().clone();
+            let _ = app.emit("kuro-settings", updated);
+        }
+        Ok(file)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn set_keyboard_layout(app: AppHandle, id: String) -> Result<AppSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _io = config::settings_io_lock();
+        let state = app.state::<AppState>();
+        let normalized = layouts::resolve_requested_layout_id(&id)?;
+        emit_keyboard_layouts(&app, &layouts::load_layouts());
+        let next_metrics = layouts::metrics_for_id(&normalized);
+        let committed = {
+            let mut settings = state.settings.lock().unwrap();
+            let previous = settings.clone();
+            settings.keyboard_layout = normalized;
+            match try_save_settings(&settings) {
+                Ok(()) => {
+                    *state.active_layout.lock().unwrap() = next_metrics;
+                    Ok(settings.clone())
+                }
+                Err(error) => {
+                    *settings = previous;
+                    Err(error)
+                }
+            }
+        };
+        if let Err(error) = committed {
+            return Err(format!("failed to save keyboard layout selection: {error}"));
+        }
+        let updated = resize_to_committed_settings(&app, &state);
+        if updated.live_capture_enabled {
+            sync_live_capture_window(&app, true, &updated.keyboard_layout);
+        }
+        tray::sync_checkmarks(&updated);
+        let _ = app.emit("kuro-settings", updated.clone());
+        Ok(updated)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn show_layout_editor(app: &AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("layout-editor") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(
+        app,
+        "layout-editor",
+        tauri::WebviewUrl::App("layout-editor.html".into()),
+    )
+    .title("KuroCat Layout Editor")
+    .inner_size(1100.0, 720.0)
+    .min_inner_size(900.0, 600.0)
+    .decorations(true)
+    .resizable(true)
+    .transparent(false)
+    .shadow(true)
+    .always_on_top(true)
+    .skip_taskbar(false)
+    .additional_browser_args(WEBVIEW_BROWSER_ARGS)
+    .build()
+    .map(|window| {
+        let app_events = app.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                let _ = app_events.emit(
+                    "kuro-layout-preview",
+                    serde_json::json!({ "layout": null, "preview": false }),
+                );
+            }
+        });
+        let _ = window.set_focus();
+    })
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn open_layout_editor(app: AppHandle) -> Result<(), String> {
+    show_layout_editor(&app)
 }
 
 pub fn apply_keyboard_orientation_and_save(app: &AppHandle, orientation: &str) {
@@ -6463,7 +6798,12 @@ fn win_wait_for_previous_pid_if_requested() -> WinStartupHandoff {
     result
 }
 
-fn is_over_interactive_silhouette(rx: f64, ry: f64, layout: &str, peek_edge: &str) -> (bool, bool) {
+fn is_over_interactive_silhouette(
+    rx: f64,
+    ry: f64,
+    silhouette: &layouts::SilhouetteMetrics,
+    peek_edge: &str,
+) -> (bool, bool) {
     if peek_edge == "left" {
         let dx = (rx - 0.16) / 0.28;
         let dy = (ry - 0.50) / 0.34;
@@ -6477,29 +6817,19 @@ fn is_over_interactive_silhouette(rx: f64, ry: f64, layout: &str, peek_edge: &st
         return (over_head, over_head);
     }
 
-    // Cat body/head oval centered around (0.48, 0.49) for 65%, (0.495, 0.49) for 98, or (0.51, 0.49) for 108
-    let (cat_cx, cat_rx) = match layout {
-        "108" => (0.51, 0.21),
-        "98" => (0.495, 0.23),
-        _ => (0.48, 0.25),
-    };
-    let dx_cat = (rx - cat_cx) / cat_rx;
-    let dy_cat = (ry - 0.49) / 0.27;
+    let dx_cat = (rx - silhouette.cat_cx) / silhouette.cat_rx;
+    let dy_cat = (ry - silhouette.cat_cy) / silhouette.cat_ry;
     let over_cat = (dx_cat * dx_cat + dy_cat * dy_cat) <= 1.0;
 
-    // Tail curve extending to the right of the cat's hip (covering full 2D & 3D resting/swaying tail tips!)
-    let over_tail = match layout {
-        "108" => rx >= 0.60 && rx <= 0.92 && ry >= 0.38 && ry <= 0.75,
-        "98" => rx >= 0.60 && rx <= 0.94 && ry >= 0.38 && ry <= 0.75,
-        _ => rx >= 0.60 && rx <= 0.96 && ry >= 0.38 && ry <= 0.75,
-    };
+    let over_tail = rx >= silhouette.tail_x0
+        && rx <= silhouette.tail_x1
+        && ry >= silhouette.tail_y0
+        && ry <= silhouette.tail_y1;
 
-    // Keyboard & mouse lower area
-    let over_desk = match layout {
-        "108" => rx >= 0.04 && rx <= 0.96 && ry >= 0.65 && ry <= 0.95,
-        "98" => rx >= 0.05 && rx <= 0.96 && ry >= 0.65 && ry <= 0.94,
-        _ => rx >= 0.06 && rx <= 0.95 && ry >= 0.65 && ry <= 0.94,
-    };
+    let over_desk = rx >= silhouette.desk_x0
+        && rx <= silhouette.desk_x1
+        && ry >= silhouette.desk_y0
+        && ry <= silhouette.desk_y1;
 
     (over_cat || over_tail || over_desk, over_cat)
 }
@@ -6654,6 +6984,7 @@ fn start_hit_test_loop(
 ) {
     let tail_picker_bounds = app.state::<AppState>().tail_picker_bounds.clone();
     let peek_edge_state = app.state::<AppState>().peek_edge.clone();
+    let active_layout = app.state::<AppState>().active_layout.clone();
     let treat_active = app.state::<AppState>().treat_active.clone();
     std::thread::spawn(move || {
         #[cfg(not(target_os = "linux"))]
@@ -6920,15 +7251,10 @@ fn start_hit_test_loop(
                     let win_log_h = ((raw_h.max(1) as f64) / sf).round() as i32;
                     let (locked_l, layout_l, scale_l, is_2d_stage_l) = {
                         let s = settings.lock().unwrap();
-                        let layout: &'static str = match s.keyboard_layout.as_str() {
-                            "108" => "108",
-                            "98" => "98",
-                            _ => "65",
-                        };
                         let use_2d = s.render_mode == "2d" || s.cat_breed == "dafeiyu";
                         (
                             s.click_through_locked,
-                            layout,
+                            s.keyboard_layout.clone(),
                             s.scale.clamp(0.20, 1.50),
                             use_2d,
                         )
@@ -6996,6 +7322,7 @@ fn start_hit_test_loop(
                         full_capture: is_drag_l || is_treat_l,
                         locked: effective_locked_l && !is_treat_l,
                         layout: layout_l,
+                        layouts_stamp: layouts::layouts_file_stamp(),
                         scale_millis: (scale_l * 1000.0).round() as u16,
                         peek_edge: peek_l,
                         banner_open: is_banner_l,
@@ -7061,23 +7388,18 @@ fn start_hit_test_loop(
             let rx = (cx - pet_x) as f64 / w;
             let ry = (cy - pet_y) as f64 / h;
             let inside = rx >= 0.0 && rx <= 1.0 && ry >= 0.0 && ry <= 1.0;
-            let (locked, always_on_top, yield_on_fullscreen, layout_str, cur_scale, is_2d_stage) = {
+            let (locked, always_on_top, yield_on_fullscreen, cur_scale, is_2d_stage) = {
                 let s = settings.lock().unwrap();
-                let layout = match s.keyboard_layout.as_str() {
-                    "108" => "108",
-                    "98" => "98",
-                    _ => "65",
-                };
                 let use_2d = is_win7_ulw || s.render_mode == "2d" || s.cat_breed == "dafeiyu";
                 (
                     s.click_through_locked,
                     s.always_on_top,
                     s.yield_on_fullscreen,
-                    layout,
                     s.scale.clamp(0.20, 1.50),
                     use_2d,
                 )
             };
+            let layout_metrics = *active_layout.lock().unwrap();
             #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
             let _ = (always_on_top, yield_on_fullscreen);
             #[cfg(target_os = "macos")]
@@ -7377,7 +7699,7 @@ fn start_hit_test_loop(
             // - In 2D mode (and Win7 ULW), when the window hits a min floor larger than `base * scale`,
             //   `catEngine.ts` anchors the pet bottom-right (`offsetX = cw - drawW`, `offsetY = ch - drawH`).
             // - In 3D mode, `catEngine3d.ts` always frames the pet centered across the full `#pet-stage`.
-            let (bw, bh) = base_dimensions(layout_str);
+            let (bw, bh) = (layout_metrics.window_w, layout_metrics.window_h);
             let win_log_w = (w / sf).max(1.0);
             let win_log_h = (h / sf).max(1.0);
             let (pet_rx, pet_ry) = if is_2d_stage {
@@ -7397,12 +7719,12 @@ fn start_hit_test_loop(
                 .unwrap_or_else(|_| "none".to_string());
             let (over_interactive, raw_over_cat) = if cur_peek == "left" || cur_peek == "right" {
                 if inside {
-                    is_over_interactive_silhouette(rx, ry, layout_str, &cur_peek)
+                    is_over_interactive_silhouette(rx, ry, &layout_metrics.silhouette, &cur_peek)
                 } else {
                     (false, false)
                 }
             } else if inside_pet {
-                is_over_interactive_silhouette(pet_rx, pet_ry, layout_str, &cur_peek)
+                is_over_interactive_silhouette(pet_rx, pet_ry, &layout_metrics.silhouette, &cur_peek)
             } else {
                 (false, false)
             };
@@ -8568,6 +8890,9 @@ pub fn run() {
         save_settings(&initial_settings);
     }
     let settings_arc = Arc::new(Mutex::new(initial_settings.clone()));
+    let active_layout_arc = Arc::new(Mutex::new(layouts::metrics_for_id(
+        &initial_settings.keyboard_layout,
+    )));
     let menu_open = Arc::new(AtomicBool::new(false));
     let menu_creating = Arc::new(AtomicBool::new(false));
     let menu_opened_at = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10)));
@@ -8603,6 +8928,8 @@ pub fn run() {
             paused_guard,
             peek_edge: Arc::new(Mutex::new("none".to_string())),
             peek_preview_edge: Arc::new(Mutex::new("none".to_string())),
+            active_layout: active_layout_arc,
+            pet_renderer_3d: Arc::new(AtomicBool::new(false)),
         })
         .setup(move |app| {
             handover_stage::init_main_thread();
@@ -8900,6 +9227,12 @@ pub fn run() {
                 set_pet_visible(&handle, false);
             }
 
+            if std::env::args().any(|a| a == "--layout-editor")
+                || std::env::var_os("KUROCAT_LAYOUT_EDITOR").is_some()
+            {
+                let _ = show_layout_editor(&handle);
+            }
+
             if std::env::args().any(|a| a == "--demo") {
                 let demo_handle = handle.clone();
                 std::thread::spawn(move || {
@@ -9002,10 +9335,12 @@ pub fn run() {
             trigger_pet_emotion,
             get_app_version,
             update_settings,
+            set_keyboard_skin,
             set_autostart_mode,
             open_context_menu,
             close_context_menu,
             get_pet_runtime_status,
+            report_pet_renderer,
             set_pet_visible_from_menu,
             toggle_pause_guard_from_menu,
             get_display_selector_state,
@@ -9021,6 +9356,11 @@ pub fn run() {
             set_menu_open,
             set_tail_picker_bounds,
             save_tail_picker_selection,
+            get_keyboard_layouts,
+            save_custom_keyboard_layout,
+            delete_keyboard_layout,
+            set_keyboard_layout,
+            open_layout_editor,
             set_dragging,
             set_peek_edge,
             sync_peek_edge_after_drag,
@@ -9410,25 +9750,29 @@ mod side_menu_layout_tests {
 
     #[test]
     fn peek_silhouette_hitbox_covers_head_and_gripping_hands_on_both_edges() {
+        let sil65 = super::layouts::metrics_for_id("65").silhouette;
+        let sil98 = super::layouts::metrics_for_id("98").silhouette;
+        let sil108 = super::layouts::metrics_for_id("108").silhouette;
+
         // Left peek: head & gripping hands near left edge are interactive; far right is click-through
-        assert_eq!(super::is_over_interactive_silhouette(0.05, 0.50, "65", "left"), (true, true));
-        assert_eq!(super::is_over_interactive_silhouette(0.35, 0.50, "65", "left"), (true, true));
-        assert_eq!(super::is_over_interactive_silhouette(0.16, 0.25, "65", "left"), (true, true));
-        assert_eq!(super::is_over_interactive_silhouette(0.80, 0.50, "65", "left"), (false, false));
+        assert_eq!(super::is_over_interactive_silhouette(0.05, 0.50, &sil65, "left"), (true, true));
+        assert_eq!(super::is_over_interactive_silhouette(0.35, 0.50, &sil65, "left"), (true, true));
+        assert_eq!(super::is_over_interactive_silhouette(0.16, 0.25, &sil65, "left"), (true, true));
+        assert_eq!(super::is_over_interactive_silhouette(0.80, 0.50, &sil65, "left"), (false, false));
 
         // Right peek: head & gripping hands near right edge are interactive; far left is click-through
-        assert_eq!(super::is_over_interactive_silhouette(0.95, 0.50, "65", "right"), (true, true));
-        assert_eq!(super::is_over_interactive_silhouette(0.65, 0.50, "65", "right"), (true, true));
-        assert_eq!(super::is_over_interactive_silhouette(0.84, 0.75, "65", "right"), (true, true));
-        assert_eq!(super::is_over_interactive_silhouette(0.20, 0.50, "65", "right"), (false, false));
+        assert_eq!(super::is_over_interactive_silhouette(0.95, 0.50, &sil65, "right"), (true, true));
+        assert_eq!(super::is_over_interactive_silhouette(0.65, 0.50, &sil65, "right"), (true, true));
+        assert_eq!(super::is_over_interactive_silhouette(0.84, 0.75, &sil65, "right"), (true, true));
+        assert_eq!(super::is_over_interactive_silhouette(0.20, 0.50, &sil65, "right"), (false, false));
 
         // Normal stance: tail hitbox (including upper/outer resting 3D & 2D tail tip) is interactive without click-through
-        assert_eq!(super::is_over_interactive_silhouette(0.80, 0.58, "65", "none"), (true, false));
-        assert_eq!(super::is_over_interactive_silhouette(0.92, 0.42, "65", "none"), (true, false));
-        assert_eq!(super::is_over_interactive_silhouette(0.80, 0.58, "98", "none"), (true, false));
-        assert_eq!(super::is_over_interactive_silhouette(0.90, 0.42, "98", "none"), (true, false));
-        assert_eq!(super::is_over_interactive_silhouette(0.80, 0.58, "108", "none"), (true, false));
-        assert_eq!(super::is_over_interactive_silhouette(0.88, 0.42, "108", "none"), (true, false));
+        assert_eq!(super::is_over_interactive_silhouette(0.80, 0.58, &sil65, "none"), (true, false));
+        assert_eq!(super::is_over_interactive_silhouette(0.92, 0.42, &sil65, "none"), (true, false));
+        assert_eq!(super::is_over_interactive_silhouette(0.80, 0.58, &sil98, "none"), (true, false));
+        assert_eq!(super::is_over_interactive_silhouette(0.90, 0.42, &sil98, "none"), (true, false));
+        assert_eq!(super::is_over_interactive_silhouette(0.80, 0.58, &sil108, "none"), (true, false));
+        assert_eq!(super::is_over_interactive_silhouette(0.88, 0.42, &sil108, "none"), (true, false));
     }
 
     #[test]
