@@ -499,12 +499,28 @@ pub fn default_keyboard_layout() -> String {
     }
 }
 
+/// Built-in layout ids. Kept as data so preset lookups never branch per preset.
+pub const BUILTIN_KEYBOARD_LAYOUTS: [&str; 4] = ["65", "98", "108", "macbook"];
+
+pub fn is_builtin_keyboard_layout_id(raw: &str) -> bool {
+    BUILTIN_KEYBOARD_LAYOUTS.contains(&raw)
+}
+
+pub fn is_custom_keyboard_layout_id(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() == 10
+        && bytes.starts_with(b"u_")
+        && bytes[2..]
+            .iter()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 pub fn normalize_keyboard_layout(raw: &str) -> String {
-    match raw.trim() {
-        "108" => "108".to_string(),
-        "98" => "98".to_string(),
-        "macbook" => "macbook".to_string(),
-        _ => "65".to_string(),
+    let trimmed = raw.trim();
+    if is_builtin_keyboard_layout_id(trimmed) || is_custom_keyboard_layout_id(trimmed) {
+        trimmed.to_string()
+    } else {
+        "65".to_string()
     }
 }
 

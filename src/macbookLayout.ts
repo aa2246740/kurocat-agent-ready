@@ -1,4 +1,5 @@
-import type { KeyboardLayoutDef, KeySpec } from './keyboardLayout';
+import { LAYOUT_SCHEMA, quantize, type BuiltinLayoutSpec, type KeySpec } from './layoutSpec';
+import nativeStages from './builtinStages.json';
 
 // Match the Rust input boundary. Outside the standard VK range, like numpad Enter.
 export const VK_MAC_FN = 0x13f;
@@ -14,20 +15,24 @@ const modifierBubbles: Record<string, string> = {
   'caps lock': '⇪',
 };
 
+// Rows are laid out on the same 0.05U grid the custom-layout store enforces, so
+// the built-in MacBook table is also a valid custom layout source.
 function row(index: number, caps: Cap[]): KeySpec[] {
-  let start = 0;
+  let rawStart = 0;
   return caps.map(([id, label, vk, uWidth = 1]) => {
-    const key: KeySpec = {
+    const rawEnd = rawStart + uWidth;
+    const uStart = quantize(rawStart);
+    const snappedWidth = quantize(quantize(rawEnd) - uStart);
+    rawStart = rawEnd;
+    return {
       id,
       label,
       bubble: modifierBubbles[label] ?? (label || 'Space'),
       row: index,
-      uStart: start,
-      uWidth,
+      uStart,
+      uWidth: snappedWidth,
       vkCodes: Array.isArray(vk) ? vk : [vk],
     };
-    start += uWidth;
-    return key;
   });
 }
 
@@ -39,10 +44,29 @@ const functionKeys: Cap[] = Array.from({ length: 12 }, (_, index) => {
   return [`f${index + 1}`, `F${index + 1}`, codes, 13.5 / 13];
 });
 
-export const MACBOOK_LAYOUT: KeyboardLayoutDef = {
+export const MACBOOK_LAYOUT: BuiltinLayoutSpec = {
+  schema: LAYOUT_SCHEMA,
   id: 'macbook',
-  totalUnits: 15,
-  totalRows: 6,
+  name: 'MacBook',
+  revision: 0,
+  keycaps: 'macbook',
+  stage: {
+    // Six physical rows drawn on the compact stage, with MacBook's own cap profile.
+    axis: { tu: nativeStages.macbook.axis[0], tr: nativeStages.macbook.axis[1] },
+    twoD: { kbHeight: 88 },
+    threeD: {
+      unit: 0.15,
+      capH: 0.016,
+      boardW: 15 * 0.15 + 0.14,
+      boardD: 6 * 0.15 + 0.14,
+      boardH: 0.042,
+      capRatio: 0.92,
+      mouseX: -1.16,
+      tabletX: -1.26,
+      cameraDist: 8.1,
+      cameraHalfW: 1.56,
+    },
+  },
   keys: [
     ...row(0, [['esc', 'esc', 0x1b, 1.5], ...functionKeys, ['touchid', 'Touch ID', [], 13.5 / 13]]),
     ...row(1, [

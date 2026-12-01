@@ -186,7 +186,10 @@
     "display_short": "Монитор",
     "display_free": "Свободно",
     "display_primary": "Основной",
-    "display_nth": "Монитор {n}"
+    "display_nth": "Монитор {n}",
+    "kb_custom_label": "Custom layout",
+    "kb_unavailable": "Layout unavailable (using 65%)",
+    "kb_edit": "Edit layout…"
   },
   "privacy": {
     "keys_hidden": "🔒 Ввод пароля · клавиши скрыты",
@@ -292,5 +295,39 @@
     "system_menu": "Настройки",
     "quit": "Выйти из KuroCat",
     "feed_treat": "🐟 Покормить лакомством"
+  },
+  "editor": {
+    "title": "Layout Editor",
+    "newBlank": "New blank",
+    "new65": "New 65%",
+    "new108": "New 108",
+    "import": "Import",
+    "export": "Export",
+    "undo": "Undo",
+    "redo": "Redo",
+    "save": "Save",
+    "saveApply": "Save & Use",
+    "close": "Close",
+    "layouts": "Layouts",
+    "name": "Name",
+    "unsaved": "Unsaved",
+    "addKey": "+ Key",
+    "duplicateKey": "Duplicate",
+    "deleteKey": "Delete key",
+    "hint": "Drag to move · drag corner to resize · Alt=0.05U · arrows nudge",
+    "inspector": "Key",
+    "selectKey": "Select a key",
+    "label": "Label",
+    "bubble": "Bubble",
+    "accent": "Accent",
+    "position": "Position / size (U)",
+    "add": "Add",
+    "record": "Record",
+    "recordHint": "Press a key…",
+    "apply": "Apply",
+    "copy": "Copy",
+    "deleteLayout": "Delete layout",
+    "cancel": "Cancel",
+    "ok": "OK"
   }
 }

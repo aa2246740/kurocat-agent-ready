@@ -375,11 +375,17 @@
               </span>
             </button>
             <div class="section-collapse-body">
-              <div class="seg-control seg-4">
-                <button class="seg-btn active" data-kblayout="65" data-i18n="menu.kb_65_short" type="button">65%</button>
-                <button class="seg-btn" data-kblayout="98" data-i18n="menu.kb_98_short" type="button">98 键</button>
-                <button class="seg-btn" data-kblayout="108" data-i18n="menu.kb_108_short" type="button">108 键</button>
-                <button class="seg-btn" data-kblayout="macbook" data-i18n="menu.kb_macbook" type="button">MacBook</button>
+              <div class="setting-row">
+                <label class="setting-label" for="kb-layout-select" data-i18n="menu.kb_layout_short">键盘配列</label>
+                <div class="select-wrap layout-select-wrap">
+                  <select class="lang-select" id="kb-layout-select"></select>
+                  <svg class="select-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 9l6 6 6-6"></path>
+                  </svg>
+                </div>
+              </div>
+              <div class="setting-row">
+                <button class="seg-btn kb-edit-btn" data-action="open-layout-editor" data-i18n="menu.kb_edit" type="button">编辑配列…</button>
               </div>
 
               <div class="setting-row hidden" data-mac-finish>

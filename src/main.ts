@@ -12,6 +12,8 @@ import {
   type TailKeyMode,
 } from './catEngine';
 import { catAudio } from './audio';
+import { applyLayoutsFile, clearLayoutPreviews, previewCustomLayout } from './layoutStore';
+import type { CustomLayoutV1 } from './customLayout';
 import {
   AgentCompanionController,
   computeAgentBubbleAnchor,
@@ -29,13 +31,13 @@ import {
 } from './catNameTag';
 import {
   getKeyboardLayout,
-  isKeyboardLayoutId,
-  normalizeKeyboardLayout,
   resolveKeyByVk,
+  resolveLayoutKey,
   type KeyboardLayoutDef,
   type KeyboardLayoutId,
   type KeySpec,
 } from './keyboardLayout';
+import { renderLayoutSelect } from './layoutOptions';
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
 import type { HandoverStageGeometry, HandoverStageHost } from './handoverStage';
 import { TREAT_FLAVORS, type TreatFlavor, type TreatStatusSnapshot } from './treatTypes';
@@ -235,6 +237,7 @@ let canvas3dDblClickListener: (() => void) | null = null;
 let canvas3dDirty = false;
 let settingsPatchSeq = 0;
 const menuEl = document.getElementById('context-menu') as HTMLDivElement;
+const kbLayoutSelectEl = document.getElementById('kb-layout-select') as HTMLSelectElement | null;
 const breedPillsEl = document.getElementById('breed-pills') as HTMLDivElement;
 const scaleSliderEl = document.getElementById('scale-slider') as HTMLInputElement;
 const scaleValueEl = document.getElementById('scale-value') as HTMLButtonElement;
@@ -933,7 +936,7 @@ function wants3DNow(): boolean {
 function syncEngine3DState(): void {
   if (!engine3d) return;
   const activeCat = catList.find((c) => c.id === settings.catBreed) ?? catList[0];
-  const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(settings.keyboardLayout);
+  const kbLayout: KeyboardLayoutId = resolveLayoutKey(settings.keyboardLayout);
   const kbOrient: KeyboardOrientation = settings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat';
   const tailMode: TailKeyMode =
     settings.tailKeyMode === 'custom' ||
@@ -1233,7 +1236,7 @@ function syncMenuUI(): void {
     updateVolumeSliderVisual(settings.soundVolume, settings.soundMuted);
   }
 
-  const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(settings.keyboardLayout);
+  const kbLayout: KeyboardLayoutId = resolveLayoutKey(settings.keyboardLayout);
   const kbOrient: KeyboardOrientation = settings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat';
   const tailMode: TailKeyMode =
     settings.tailKeyMode === 'custom' ||
@@ -1244,9 +1247,7 @@ function syncMenuUI(): void {
   const tailIds = Array.isArray(settings.tailKeyIds) ? settings.tailKeyIds : [...DEFAULT_TAIL_KEY_IDS];
 
   syncDeskOptions(settings, isMacPlatform(), padUnavailable);
-  document.querySelectorAll<HTMLButtonElement>('[data-kblayout]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.kblayout === kbLayout);
-  });
+  if (kbLayoutSelectEl) renderLayoutSelect(kbLayoutSelectEl, settings.keyboardLayout);
   document.querySelectorAll<HTMLButtonElement>('[data-kborient]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.kborient === kbOrient);
   });
@@ -1944,16 +1945,19 @@ async function bootstrap(): Promise<void> {
   }
 
   try {
-    const [loadedSettings, loadedCats, loadedVer, resolvedLoc, loadedAdmin] = await Promise.all([
-      invoke<AppSettings>('get_settings'),
-      invoke<CatSkinConfig[]>('get_cats'),
-      invoke<string>('get_app_version'),
-      invoke<string>('get_resolved_locale').catch(() => ''),
-      invoke<{ supported: boolean; elevated: boolean }>('get_admin_status').catch(() => ({
-        supported: false,
-        elevated: false,
-      })),
-    ]);
+    const [loadedSettings, loadedCats, loadedVer, resolvedLoc, loadedAdmin, loadedLayouts] =
+      await Promise.all([
+        invoke<AppSettings>('get_settings'),
+        invoke<CatSkinConfig[]>('get_cats'),
+        invoke<string>('get_app_version'),
+        invoke<string>('get_resolved_locale').catch(() => ''),
+        invoke<{ supported: boolean; elevated: boolean }>('get_admin_status').catch(() => ({
+          supported: false,
+          elevated: false,
+        })),
+        invoke<unknown>('get_keyboard_layouts').catch(() => null),
+      ]);
+    if (loadedLayouts) applyLayoutsFile(loadedLayouts);
     settings = loadedSettings;
     adminStatus = loadedAdmin;
     lastKnownLockState = settings.clickThroughLocked;
@@ -2159,6 +2163,34 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  await listen<unknown>('kuro-layouts', (ev) => {
+    applyLayoutsFile(ev.payload);
+    syncMenuUI();
+  });
+
+  await listen<{ layout: CustomLayoutV1; preview: boolean }>('kuro-layout-preview', (ev) => {
+    const payload = ev.payload;
+    if (!payload) return;
+    if (payload.preview) {
+      if (!payload.layout) return;
+      const key = previewCustomLayout(payload.layout);
+      const orient: KeyboardOrientation =
+        settings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat';
+      engine.setKeyboardConfig(key, orient, settings.whiteKeyboard === true);
+      engine3d?.setKeyboardConfig(key, orient, settings.whiteKeyboard === true);
+      if (tailPickerOpen) syncTailPickerSelection();
+    } else {
+      clearLayoutPreviews();
+      syncMenuUI();
+    }
+  });
+
+  if (kbLayoutSelectEl) {
+    kbLayoutSelectEl.addEventListener('change', () => {
+      void applySettingsPatch({ keyboardLayout: kbLayoutSelectEl.value });
+    });
+  }
+
   await listen<CatSkinConfig[]>('kuro-cats', (ev) => {
     if (Array.isArray(ev.payload) && ev.payload.length > 0) {
       catList = ev.payload;
@@ -2291,7 +2323,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const computeKeySoundPan = (vk: number): number => {
-    const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(settings.keyboardLayout);
+    const kbLayout: KeyboardLayoutId = resolveLayoutKey(settings.keyboardLayout);
     const spec = resolveKeyByVk(vk, kbLayout);
     if (!spec) return 0;
     const layout = getKeyboardLayout(kbLayout);
@@ -3386,7 +3418,7 @@ async function bootstrap(): Promise<void> {
 
   menuEl.addEventListener('click', (e) => {
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-scale], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-lang]',
+      '[data-action], [data-scale], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-lang]',
     );
     if (!target) return;
 
@@ -3477,13 +3509,6 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    const kbLayoutAttr = target.dataset.kblayout;
-    if (isKeyboardLayoutId(kbLayoutAttr)) {
-      void applySettingsPatch({ keyboardLayout: kbLayoutAttr });
-      closeContextMenu();
-      return;
-    }
-
     const kbOrientAttr = target.dataset.kborient;
     if (kbOrientAttr === 'cat' || kbOrientAttr === 'viewer') {
       void applySettingsPatch({ keyboardOrientation: kbOrientAttr });
@@ -3522,6 +3547,12 @@ async function bootstrap(): Promise<void> {
     }
 
     switch (target.dataset.action) {
+      case 'open-layout-editor':
+        closeContextMenu();
+        void invoke('open_layout_editor').catch((error) =>
+          console.error('Failed to open layout editor', error),
+        );
+        break;
       case 'feed-treat':
         closeContextMenu();
         startTreatModeDesktop(settings.treatFlavor);

@@ -22,6 +22,8 @@ pub mod handover_stage;
 pub mod i18n;
 #[path = "../../src-tauri/src/input_hook.rs"]
 pub mod input_hook;
+#[path = "../../src-tauri/src/layouts.rs"]
+pub mod layouts;
 #[path = "../../src-tauri/src/mcp.rs"]
 pub mod mcp;
 #[path = "../../src-tauri/src/obs.rs"]
@@ -148,6 +150,7 @@ fn configure_kylin_display_env() {
 }
 
 fn main() {
+    layouts::set_custom_layouts_enabled(false);
     let args: Vec<String> = std::env::args().collect();
 
     if args.iter().any(|a| a == "--version" || a == "-V") {

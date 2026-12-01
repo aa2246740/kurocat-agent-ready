@@ -13,6 +13,7 @@ import {
 import {
   getKeyboardLayout,
   resolveKeyByVk,
+  type KeyboardLayoutDef,
   type KeyboardLayoutId,
   type KeySpec,
 } from './keyboardLayout';
@@ -297,12 +298,14 @@ const miscTextureCache = new Map<string, THREE.CanvasTexture>();
  * 67-108 separate keycap textures and 201-324 draw calls into just 2 InstancedMesh draw calls total!
  */
 function getKeycapAtlas(
-  layoutId: KeyboardLayoutId,
+  layout: KeyboardLayoutDef,
   keys: readonly KeySpec[],
   rotated180: boolean,
   white: boolean,
 ): KeyAtlasData {
-  const cacheKey = `${layoutId}|${rotated180 ? 1 : 0}|${white ? 1 : 0}`;
+  const macbook = layout.keycaps === 'macbook';
+  const preserveBuiltInLegends = layout.builtin;
+  const cacheKey = `${layout.id}|${rotated180 ? 1 : 0}|${white ? 1 : 0}`;
   const cached = keyAtlasCache.get(cacheKey);
   if (cached) return cached;
 
@@ -319,8 +322,14 @@ function getKeycapAtlas(
   for (const spec of keys) {
     const accent: 'base' | 'mod' | 'orange' =
       spec.accent === 'orange' ? 'orange' : spec.accent === 'mod' ? 'mod' : 'base';
-    const label = spec.id === 'space' ? '' : spec.id === 'esc' ? 'Esc' : spec.label;
-    const tk = layoutId === 'macbook' ? spec.id : `${label}|${accent}`;
+    const label = preserveBuiltInLegends
+      ? spec.id === 'space'
+        ? ''
+        : spec.id === 'esc'
+          ? 'Esc'
+          : spec.label
+      : spec.label;
+    const tk = macbook ? spec.id : `${label}|${accent}`;
     if (!seen.has(tk)) {
       seen.add(tk);
       unique.push({ key: tk, label, accent, spec });
@@ -331,7 +340,7 @@ function getKeycapAtlas(
   const nonOrange = unique.filter((u) => u.accent !== 'orange');
   const orangeOnly = unique.filter((u) => u.accent === 'orange');
 
-  const CELL = layoutId === 'macbook' ? 128 : 96;
+  const CELL = macbook ? 128 : 96;
   const cols = nonOrange.length <= 56 ? 8 : 12;
   const nonOrangeRows = Math.ceil(nonOrange.length / cols);
   const orangeRows = Math.ceil(orangeOnly.length / cols);
@@ -368,7 +377,7 @@ function getKeycapAtlas(
     g.fillStyle = grad;
     g.fillRect(ox, oy, CELL, CELL);
 
-    if (layoutId === 'macbook') {
+    if (macbook) {
       const finish = macbookFinishes[white ? 'white' : 'black'];
       g.fillStyle = finish.top;
       g.fillRect(ox, oy, CELL, CELL);
@@ -390,7 +399,7 @@ function getKeycapAtlas(
       g.fillStyle = item.accent === 'orange' ? '#ffffff' : '#2b2d34';
       g.textAlign = 'center';
       g.textBaseline = 'middle';
-      g.fillText(item.label, 0, 1.5);
+      g.fillText(item.label, 0, 1.5, CELL - PAD * 2);
       g.restore();
     }
 
@@ -414,7 +423,7 @@ function getKeycapAtlas(
   }
 
   const tex = new THREE.CanvasTexture(c);
-  tex.generateMipmaps = layoutId === 'macbook';
+  tex.generateMipmaps = macbook;
   tex.minFilter = tex.generateMipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
   if (tex.generateMipmaps) tex.anisotropy = 4;
   tex.magFilter = THREE.LinearFilter;
@@ -1926,7 +1935,8 @@ export class KeyboardAndMouse3D {
   }
 
   public rebuildBoard(layoutId: KeyboardLayoutId, orientation: KeyboardOrientation, white = false): void {
-    white = white && layoutId === 'macbook';
+    const layout = getKeyboardLayout(layoutId);
+    white = white && layout.keycaps === 'macbook';
     // Skip redundant rebuild if nothing changed and meshes already exist
     if (
       this.sideInstanced &&
@@ -1954,8 +1964,8 @@ export class KeyboardAndMouse3D {
     }
     this.boardDisposables.length = 0;
 
-    const layout = getKeyboardLayout(layoutId);
-    const mac = layoutId === 'macbook';
+    const metrics = layout.metrics.threeD;
+    const mac = layout.keycaps === 'macbook';
     const isCatFacing = orientation === 'cat';
 
     this.padGroup.quaternion.copy(this.boardGroup.quaternion);
@@ -1968,29 +1978,21 @@ export class KeyboardAndMouse3D {
     this.mouseLabelLMat.needsUpdate = true;
     this.mouseLabelRMat.needsUpdate = true;
 
-    const U = layoutId === '108' ? 0.122 : layoutId === '98' ? 0.134 : 0.150;
-    const CAP = U * (mac ? 0.92 : 0.87);
-    const W = layout.totalUnits * U + 0.14;
-    const D = layout.totalRows * U + 0.14;
+    const U = metrics.unit;
+    const CAP = U * metrics.capRatio;
+    const W = metrics.boardW;
+    const D = metrics.boardD;
     this.boardWidth = W;
-    this.boardH = mac ? 0.042 : 0.112;
-    this.capH = mac ? 0.016 : layoutId === '108' ? 0.048 : layoutId === '98' ? 0.052 : 0.056;
+    this.boardH = metrics.boardH;
+    this.capH = metrics.capH;
 
-    this.boardGroup.position.set(0.24, 0.015, 1.08);
+    this.boardGroup.position.set(metrics.boardX, metrics.boardY, metrics.boardZ);
     this.padHome
       .set(-(W + this.padWidth) / 2 - 0.052, 0, padCenterDepth(D, this.padDepth))
       .applyQuaternion(this.boardGroup.quaternion)
       .add(this.boardGroup.position);
-    this.mouseHome.set(
-      layoutId === '108' ? -1.46 : layoutId === '98' ? -1.32 : -1.16,
-      0.015,
-      0.96,
-    );
-    this.tabletHome.set(
-      layoutId === '108' ? -1.56 : layoutId === '98' ? -1.42 : -1.26,
-      0.015,
-      1.03,
-    );
+    this.mouseHome.set(metrics.mouseX, 0.015, metrics.mouseZ);
+    this.tabletHome.set(metrics.tabletX, 0.015, 1.03);
     this.tabletGroup.position.copy(this.tabletHome);
 
     // Soft grounded desk shadow under keyboard
@@ -2027,7 +2029,7 @@ export class KeyboardAndMouse3D {
 
     // Single Texture Atlas + 2 InstancedMeshes for ALL keycaps (2 draw calls total!)
     const keyCount = layout.keys.length;
-    const atlas = getKeycapAtlas(layoutId, layout.keys, isCatFacing, white);
+    const atlas = getKeycapAtlas(layout, layout.keys, isCatFacing, white);
 
     const chiclet = mac ? makeChicletGeometry() : null;
     if (chiclet) this.boardDisposables.push(chiclet.side);
@@ -2061,9 +2063,9 @@ export class KeyboardAndMouse3D {
 
       const x = (screenU - layout.totalUnits * 0.5) * U;
       const z = (screenR - layout.totalRows * 0.5) * U;
-      const scaleX = Math.max(0.06, spec.uWidth * U - (U - CAP));
+      const scaleX = Math.max(0.02, spec.uWidth * U - (U - CAP));
       const scaleY = this.capH;
-      const scaleZ = Math.max(0.06, rSpan * U - (U - CAP));
+      const scaleZ = Math.max(0.02, rSpan * U - (U - CAP));
 
       this.tmpPos.set(x, baseY, z);
       this.tmpScale.set(scaleX, scaleY, scaleZ);
@@ -2084,7 +2086,13 @@ export class KeyboardAndMouse3D {
               : this.sideColorBase,
       );
 
-      const legendText = spec.id === 'space' ? '' : spec.id === 'esc' ? 'Esc' : spec.label;
+      const legendText = layout.builtin
+        ? spec.id === 'space'
+          ? ''
+          : spec.id === 'esc'
+            ? 'Esc'
+            : spec.label
+        : spec.label;
       const rect = atlas.rects.get(mac ? spec.id : `${legendText}|${accent}`) ?? [0, 0, 0.1, 0.1];
       uvRects[i * 4] = rect[0];
       uvRects[i * 4 + 1] = rect[1];
@@ -2144,6 +2152,10 @@ export class KeyboardAndMouse3D {
 
   public getBoardWidth(): number {
     return this.boardWidth;
+  }
+
+  public getBoardMetrics() {
+    return getKeyboardLayout(this.layoutId).metrics.threeD;
   }
 
   public resolveKey(vk: number): KeyEntry3D | null {

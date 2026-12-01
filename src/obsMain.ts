@@ -21,7 +21,12 @@ import {
   type CatNameTagMap,
   type NameTagMaterial,
 } from './catNameTag';
-import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } from './keyboardLayout';
+import {
+  isKeyboardLayoutId,
+  resolveLayoutKey,
+  type KeyboardLayoutId,
+} from './keyboardLayout';
+import { applyLayoutsFile } from './layoutStore';
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
 import type { GamepadInputState } from './keyboard3d';
 
@@ -78,6 +83,7 @@ interface ObsStateSnapshot {
   settings?: ObsAppSettings;
   resolvedLocale?: string;
   cats?: CatSkinConfig[];
+  layouts?: unknown;
   privacy?: boolean;
   gameActive?: boolean;
   tabletActive?: boolean;
@@ -121,7 +127,7 @@ function syncObsAgentBubbleLayout(): void {
     stageHeight: stageH,
     peekEdge: peek,
     is3D: Boolean(active3d && engine3d),
-    keyboardLayout: overrideLayout || normalizeKeyboardLayout(currentSettings.keyboardLayout),
+    keyboardLayout: overrideLayout || resolveLayoutKey(currentSettings.keyboardLayout),
     headphonesOn: computeObsHeadphonesOn(activeCat),
     catBreed: breedId,
   });
@@ -460,7 +466,7 @@ function applyState(): void {
   const breedId = overrideBreed || currentSettings.catBreed || 'black';
   const activeCat = catList.find((c) => c.id === breedId) ?? catList[0];
   const layout: KeyboardLayoutId =
-    overrideLayout || normalizeKeyboardLayout(currentSettings.keyboardLayout);
+    overrideLayout || resolveLayoutKey(currentSettings.keyboardLayout);
   const orient: KeyboardOrientation =
     overrideOrient || (currentSettings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat');
   const tailMode: TailKeyMode =
@@ -612,6 +618,7 @@ async function connectTauriLive(): Promise<void> {
       loadedTabletActive,
       loadedGamepadActive,
       loadedResolvedLocale,
+      loadedLayouts,
     ] = await Promise.all([
       invoke<ObsAppSettings & Record<string, unknown>>('get_settings'),
       invoke<CatSkinConfig[]>('get_cats'),
@@ -619,7 +626,10 @@ async function connectTauriLive(): Promise<void> {
       invoke<boolean>('get_tablet_active').catch(() => false),
       invoke<boolean>('get_gamepad_active').catch(() => false),
       invoke<string>('get_resolved_locale').catch(() => null),
+      invoke<unknown>('get_keyboard_layouts').catch(() => null),
     ]);
+
+    if (loadedLayouts) applyLayoutsFile(loadedLayouts);
 
     if (typeof loadedResolvedLocale === 'string' && loadedResolvedLocale.trim()) {
       resolvedObsLocale = loadedResolvedLocale.trim();
@@ -647,6 +657,10 @@ async function connectTauriLive(): Promise<void> {
     await Promise.all([
       listen<InputEvent>('kuro-input', (ev) => {
         if (ev.payload) handleInput(ev.payload);
+      }),
+      listen<unknown>('kuro-layouts', (ev) => {
+        applyLayoutsFile(ev.payload);
+        applyState();
       }),
       listen<ObsAppSettings & Record<string, unknown>>('kuro-settings', (ev) => {
         if (!ev.payload || typeof ev.payload !== 'object') return;
@@ -733,6 +747,7 @@ function connectStream(): void {
   es.addEventListener('state', (ev) => {
     try {
       const snap = JSON.parse((ev as MessageEvent).data) as ObsStateSnapshot;
+      if (snap.layouts) applyLayoutsFile(snap.layouts);
       if (Array.isArray(snap.cats) && snap.cats.length > 0) {
         catList = snap.cats;
       }
@@ -760,6 +775,13 @@ function connectStream(): void {
       if (typeof snap.gamepadActive === 'boolean') {
         gamepadActive = snap.gamepadActive;
       }
+      applyState();
+    } catch {}
+  });
+
+  es.addEventListener('layouts', (ev) => {
+    try {
+      applyLayoutsFile(JSON.parse((ev as MessageEvent).data));
       applyState();
     } catch {}
   });

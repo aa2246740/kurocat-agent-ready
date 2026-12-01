@@ -147,10 +147,12 @@ fn build_state_snapshot_json(app: &AppHandle) -> String {
     let tablet_active = OBS_TABLET_ACTIVE.load(Ordering::Relaxed);
     let gamepad_active = OBS_GAMEPAD_ACTIVE.load(Ordering::Relaxed);
     let resolved_locale = crate::i18n::effective_locale(&settings.language);
+    let layouts = crate::layouts::load_layouts();
     serde_json::to_string(&json!({
         "settings": settings,
         "resolvedLocale": resolved_locale,
         "cats": cats,
+        "layouts": layouts,
         "privacy": privacy,
         "gameActive": game_active,
         "tabletActive": tablet_active,
@@ -432,12 +434,8 @@ fn handle_sse(mut stream: TcpStream, app: &AppHandle, running: &Arc<AtomicBool>)
         return;
     }
 
-    // Push immediate initial snapshot so OBS renders the exact active skin & layout on frame 1
-    let init_frame = format_sse_frame("state", &build_state_snapshot_json(app));
-    if stream.write_all(init_frame.as_bytes()).is_err() || stream.flush().is_err() {
-        return;
-    }
-
+    // Register before building the snapshot so a layout/settings change during
+    // serialization is queued for this client instead of being missed.
     let (tx, rx) = mpsc::sync_channel::<String>(SSE_CLIENT_QUEUE_CAP);
     {
         let mut guard = clients_slot().lock().unwrap();
@@ -445,6 +443,12 @@ fn handle_sse(mut stream: TcpStream, app: &AppHandle, running: &Arc<AtomicBool>)
     }
     OBS_CLIENT_COUNT.fetch_add(1, Ordering::Relaxed);
     let _guard = ClientGuard;
+
+    // Push immediate initial snapshot so OBS renders the exact active skin & layout on frame 1
+    let init_frame = format_sse_frame("state", &build_state_snapshot_json(app));
+    if stream.write_all(init_frame.as_bytes()).is_err() || stream.flush().is_err() {
+        return;
+    }
 
     loop {
         if !running.load(Ordering::Relaxed) {

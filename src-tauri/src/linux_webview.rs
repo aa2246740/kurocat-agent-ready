@@ -300,7 +300,8 @@ pub(crate) struct LinuxInputRegionSpec {
     pub win_log_h: i32,
     pub full_capture: bool,
     pub locked: bool,
-    pub layout: &'static str,
+    pub layout: String,
+    pub layouts_stamp: u64,
     pub scale_millis: u16,
     pub peek_edge: &'static str,
     pub banner_open: bool,
@@ -453,7 +454,7 @@ pub(crate) fn build_linux_input_region_shape(
         // Match Windows/macOS stage mapping: 2D anchors bottom-right when a WM enforces a min
         // floor larger than `base * scale`, whereas 3D always frames centered across `#pet-stage`.
         let (pet_x0, pet_y0, pet_w_frac, pet_h_frac) = if spec.is_2d_stage {
-            let (bw, bh) = crate::base_dimensions(spec.layout);
+            let (bw, bh) = crate::base_dimensions(&spec.layout);
             let cur_scale = (f64::from(spec.scale_millis) / 1000.0).clamp(0.20, 1.50);
             let pw = ((bw * cur_scale) / f64::from(win_w)).clamp(0.05, stage_w_frac);
             let ph = ((bh * cur_scale) / f64::from(win_h)).clamp(0.05, stage_h_frac);
@@ -462,10 +463,36 @@ pub(crate) fn build_linux_input_region_shape(
             (stage_x0_frac, stage_y0_frac, stage_w_frac, stage_h_frac)
         };
 
-        let (cat_cx, cat_rx, tail_max_x, desk_min_x, desk_max_x, desk_max_y) = match spec.layout {
-            "108" => (0.51, 0.21, 0.85, 0.04, 0.96, 0.95),
-            "98" => (0.495, 0.23, 0.875, 0.05, 0.96, 0.94),
-            _ => (0.48, 0.25, 0.90, 0.06, 0.95, 0.94),
+        let (
+            cat_cx,
+            cat_rx,
+            tail_x0,
+            tail_y0,
+            tail_y1,
+            tail_max_x,
+            desk_min_x,
+            desk_min_y,
+            desk_max_x,
+            desk_max_y,
+        ) = match spec.layout.as_str() {
+            "108" => (0.51, 0.21, 0.64, 0.48, 0.72, 0.85, 0.04, 0.65, 0.96, 0.95),
+            "98" => (0.495, 0.23, 0.64, 0.48, 0.72, 0.875, 0.05, 0.65, 0.96, 0.94),
+            "65" | "macbook" => (0.48, 0.25, 0.64, 0.48, 0.72, 0.90, 0.06, 0.65, 0.95, 0.94),
+            _ => {
+                let sil = crate::layouts::metrics_for_id(&spec.layout).silhouette;
+                (
+                    sil.cat_cx,
+                    sil.cat_rx,
+                    sil.tail_x0,
+                    sil.tail_y0,
+                    sil.tail_y1,
+                    sil.tail_x1,
+                    sil.desk_x0,
+                    sil.desk_y0,
+                    sil.desk_x1,
+                    sil.desk_y1,
+                )
+            }
         };
         push_oval_scanline_bands(
             &mut rects,
@@ -484,10 +511,10 @@ pub(crate) fn build_linux_input_region_shape(
         // Tail zone
         push_clamped_norm_rect(
             &mut rects,
-            pet_x0 + 0.64 * pet_w_frac,
-            pet_y0 + 0.48 * pet_h_frac,
+            pet_x0 + tail_x0 * pet_w_frac,
+            pet_y0 + tail_y0 * pet_h_frac,
             pet_x0 + tail_max_x * pet_w_frac,
-            pet_y0 + 0.72 * pet_h_frac,
+            pet_y0 + tail_y1 * pet_h_frac,
             win_w,
             win_h,
         );
@@ -495,7 +522,7 @@ pub(crate) fn build_linux_input_region_shape(
         push_clamped_norm_rect(
             &mut rects,
             pet_x0 + desk_min_x * pet_w_frac,
-            pet_y0 + 0.65 * pet_h_frac,
+            pet_y0 + desk_min_y * pet_h_frac,
             pet_x0 + desk_max_x * pet_w_frac,
             pet_y0 + desk_max_y * pet_h_frac,
             win_w,
@@ -620,7 +647,8 @@ mod tests {
             win_log_h: 440,
             full_capture: false,
             locked: false,
-            layout: "65",
+            layout: "65".to_string(),
+            layouts_stamp: 0,
             scale_millis: 1000,
             peek_edge: "none",
             banner_open: false,
@@ -679,7 +707,7 @@ mod tests {
             win_log_h: 500,
             top_offset_log: 60,
             banner_open: true,
-            ..base
+            ..base.clone()
         });
         assert!(!point_in_shape(&banner_headroom, 200, 20)); // top bubble apron click-through
         assert!(point_in_shape(&banner_headroom, 10, 70)); // banner shifted down into stage
@@ -700,7 +728,7 @@ mod tests {
             win_log_h: 160,
             scale_millis: 200,
             is_2d_stage: true,
-            ..base
+            ..base.clone()
         });
         assert!(!point_in_shape(&stage_2d, 20, 20)); // top-left empty in 2D floor
         assert!(point_in_shape(&stage_2d, 118, 125)); // bottom-right anchored 2D cat

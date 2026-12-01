@@ -186,7 +186,10 @@
     "display_short": "顯示螢幕",
     "display_free": "自由擺放",
     "display_primary": "主顯示器",
-    "display_nth": "顯示器 {n}"
+    "display_nth": "顯示器 {n}",
+    "kb_custom_label": "自訂配列",
+    "kb_unavailable": "配列不可用（已退回 65%）",
+    "kb_edit": "編輯配列…"
   },
   "privacy": {
     "keys_hidden": "🔒 密碼輸入中 · 已隱藏按鍵",
@@ -292,5 +295,39 @@
     "system_menu": "偏好與系統",
     "quit": "結束 KuroCat",
     "feed_treat": "🐟 餵一根貓條"
+  },
+  "editor": {
+    "title": "配列編輯器",
+    "newBlank": "新建空白",
+    "new65": "新建 65%",
+    "new108": "新建 108",
+    "import": "匯入",
+    "export": "匯出",
+    "undo": "復原",
+    "redo": "重做",
+    "save": "儲存",
+    "saveApply": "儲存並啟用",
+    "close": "關閉",
+    "layouts": "配列庫",
+    "name": "名稱",
+    "unsaved": "未儲存",
+    "addKey": "新增鍵",
+    "duplicateKey": "複製鍵",
+    "deleteKey": "刪除鍵",
+    "hint": "拖曳移動 · 拖角縮放 · Alt=0.05U · 方向鍵微調",
+    "inspector": "按鍵屬性",
+    "selectKey": "選擇一個按鍵",
+    "label": "鍵帽文字",
+    "bubble": "氣泡文字",
+    "accent": "配色",
+    "position": "位置/尺寸 (U)",
+    "add": "新增",
+    "record": "錄製",
+    "recordHint": "按下按鍵…",
+    "apply": "套用",
+    "copy": "複製",
+    "deleteLayout": "刪除配列",
+    "cancel": "取消",
+    "ok": "確定"
   }
 }

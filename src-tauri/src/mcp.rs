@@ -1832,7 +1832,7 @@ fn tool_definitions() -> Value {
                     "headphoneMode": { "type": "string", "enum": ["auto", "on", "off"], "description": "Gaming headset mode." },
                     "scale": { "type": "number", "minimum": 0.2, "maximum": 1.5 },
                     "opacity": { "type": "number", "minimum": 0.2, "maximum": 1.0, "description": "Desktop pet overall opacity from 0.2 (20%) to 1.0 (100%, default)." },
-                    "keyboardLayout": { "type": "string", "enum": ["65", "98", "108", "macbook"] },
+                    "keyboardLayout": { "type": "string", "description": "\"65\", \"98\", \"108\", \"macbook\", or an existing custom layout id (u_xxxxxxxx)." },
                     "whiteKeyboard": { "type": "boolean", "description": "Use silver-white keycap finish when keyboardLayout is 'macbook'." },
                     "trackpadEnabled": { "type": "boolean", "description": "Show macOS Magic Trackpad visualization instead of mouse." },
                     "keyboardOrientation": { "type": "string", "enum": ["cat", "viewer"] },
@@ -2118,7 +2118,10 @@ fn execute_tool(
                 s.headphone_mode = crate::config::normalize_headphone_mode(hm);
             }
             if let Some(layout) = args.get("keyboardLayout").and_then(|v| v.as_str()) {
-                s.keyboard_layout = crate::config::normalize_keyboard_layout(layout);
+                match crate::layouts::resolve_requested_layout_id(layout) {
+                    Ok(normalized) => s.keyboard_layout = normalized,
+                    Err(error) => return err_text(&error),
+                }
             }
             if let Some(b) = args.get("whiteKeyboard").and_then(|v| v.as_bool()) {
                 s.white_keyboard = b;
@@ -2216,9 +2219,13 @@ fn execute_tool(
                     s.autostart = b;
                 }
             }
-            save_settings(&s);
-            on_change();
-            ok_text(serde_json::to_value(&s).unwrap_or(json!({})))
+            match crate::config::try_save_settings(&s) {
+                Ok(()) => {
+                    on_change();
+                    ok_text(serde_json::to_value(&s).unwrap_or(json!({})))
+                }
+                Err(error) => err_text(&format!("failed to save settings: {error}")),
+            }
         }
         "set_agent_status" => {
             let default_src = if args.get("source").and_then(|v| v.as_str()).is_some() {

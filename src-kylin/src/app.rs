@@ -12,7 +12,7 @@ use crate::config::{
 use crate::gtk_shell::{self, GtkWindowManager, WindowCreateOptions};
 use crate::handover_stage::{self, HandoverStage};
 use crate::linux_webview::{build_linux_input_region_shape, LinuxInputRegionSpec};
-use crate::{game_detect, gamepad, input_hook, mcp, obs, privacy, tray, updater};
+use crate::{game_detect, gamepad, input_hook, layouts, mcp, obs, privacy, tray, updater};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,23 +22,14 @@ use tauri::{
     AppHandle, Emitter, Listener, LogicalSize, Manager, PhysicalPosition, WebviewWindow,
 };
 
-pub const BASE_WIDTH: f64 = 420.0;
-pub const BASE_HEIGHT: f64 = 440.0;
-pub const BASE_WIDTH_98: f64 = 480.0;
-pub const BASE_HEIGHT_98: f64 = 450.0;
-pub const BASE_WIDTH_108: f64 = 540.0;
-pub const BASE_HEIGHT_108: f64 = 456.0;
 pub const MIN_WINDOW_WIDTH: f64 = 100.0;
 pub const MIN_WINDOW_HEIGHT: f64 = 100.0;
 const SIDE_MENU_LOGICAL_W: f64 = 298.0;
 const SIDE_MENU_IDLE_DESTROY_SECS: u64 = 15;
 
 pub fn base_dimensions(layout: &str) -> (f64, f64) {
-    match layout {
-        "108" => (BASE_WIDTH_108, BASE_HEIGHT_108),
-        "98" => (BASE_WIDTH_98, BASE_HEIGHT_98),
-        _ => (BASE_WIDTH, BASE_HEIGHT),
-    }
+    let metrics = layouts::metrics_for_id(layout);
+    (metrics.window_w, metrics.window_h)
 }
 
 pub fn window_dimensions(layout: &str, scale: f64) -> (f64, f64) {
@@ -1311,17 +1302,35 @@ fn is_over_interactive_silhouette(rx: f64, ry: f64, layout: &str, peek_edge: &st
         let over_cat = dx * dx + dy * dy <= 1.0;
         return (over_cat, over_cat);
     }
-    let (cat_cx, cat_rx, tail_max_x, desk_min_x, desk_max_x, desk_max_y) = match layout {
-        "108" => (0.51, 0.21, 0.85, 0.04, 0.96, 0.95),
-        "98" => (0.495, 0.23, 0.875, 0.05, 0.96, 0.94),
-        _ => (0.48, 0.25, 0.90, 0.06, 0.95, 0.94),
+    let (
+        cat_cx,
+        cat_rx,
+        tail_x0,
+        tail_max_x,
+        desk_min_x,
+        desk_min_y,
+        desk_max_x,
+        desk_max_y,
+        tail_y0,
+        tail_y1,
+    ) = match layout {
+        "108" => (0.51, 0.21, 0.64, 0.85, 0.04, 0.65, 0.96, 0.95, 0.48, 0.72),
+        "98" => (0.495, 0.23, 0.64, 0.875, 0.05, 0.65, 0.96, 0.94, 0.48, 0.72),
+        "65" | "macbook" => (0.48, 0.25, 0.64, 0.90, 0.06, 0.65, 0.95, 0.94, 0.48, 0.72),
+        _ => {
+            let sil = layouts::metrics_for_id(layout).silhouette;
+            (
+                sil.cat_cx, sil.cat_rx, sil.tail_x0, sil.tail_x1, sil.desk_x0, sil.desk_y0,
+                sil.desk_x1, sil.desk_y1, sil.tail_y0, sil.tail_y1,
+            )
+        }
     };
     let dx = (rx - cat_cx) / cat_rx;
     let dy = (ry - 0.49) / 0.27;
     let in_cat_body = dx * dx + dy * dy <= 1.0;
-    let in_tail = rx >= 0.64 && rx <= tail_max_x && ry >= 0.48 && ry <= 0.72;
+    let in_tail = rx >= tail_x0 && rx <= tail_max_x && ry >= tail_y0 && ry <= tail_y1;
     let over_cat = in_cat_body || in_tail;
-    let in_desk = rx >= desk_min_x && rx <= desk_max_x && ry >= 0.65 && ry <= desk_max_y;
+    let in_desk = rx >= desk_min_x && rx <= desk_max_x && ry >= desk_min_y && ry <= desk_max_y;
     (over_cat, over_cat || in_desk)
 }
 
@@ -1336,6 +1345,8 @@ fn start_hit_test_loop(app: AppHandle) {
             let mut last_effective_locked = false;
             let mut last_cursor_emit = Instant::now() - Duration::from_secs(1);
             let mut last_region_spec: Option<LinuxInputRegionSpec> = None;
+            let mut hit_layout_id = String::new();
+            let mut hit_metrics = layouts::metrics_for_id("65");
             let mut sleep_ms: u64 = 25;
 
             loop {
@@ -1372,12 +1383,10 @@ fn start_hit_test_loop(app: AppHandle) {
                         s.render_mode == "2d" || s.cat_breed == "dafeiyu",
                     )
                 };
-                let layout_static: &'static str = match layout_str.as_str() {
-                    "108" => "108",
-                    "98" => "98",
-                    "macbook" => "macbook",
-                    _ => "65",
-                };
+                if layout_str != hit_layout_id {
+                    hit_metrics = layouts::metrics_for_id(&layout_str);
+                    hit_layout_id = layout_str.clone();
+                }
                 let peek_str = state
                     .peek_edge
                     .lock()
@@ -1447,7 +1456,8 @@ fn start_hit_test_loop(app: AppHandle) {
                     win_log_h,
                     full_capture: is_drag || is_treat,
                     locked: effective_locked && !is_treat,
-                    layout: layout_static,
+                    layout: layout_str.clone(),
+                    layouts_stamp: layouts::layouts_file_stamp(),
                     scale_millis: (scale.clamp(0.20, 1.50) * 1000.0).round() as u16,
                     peek_edge: peek_static,
                     banner_open: is_banner,
@@ -1485,7 +1495,7 @@ fn start_hit_test_loop(app: AppHandle) {
                 let ry = (cy - pet_y) as f64 / stage_h;
                 let inside = (0.0..=1.0).contains(&rx) && (0.0..=1.0).contains(&ry);
 
-                let (bw, bh) = base_dimensions(layout_static);
+                let (bw, bh) = (hit_metrics.window_w, hit_metrics.window_h);
                 let stage_log_w_f = (stage_w / sf).max(1.0);
                 let stage_log_h_f = (stage_h / sf).max(1.0);
                 let (pet_rx, pet_ry) = if is_2d_stage {
@@ -1502,12 +1512,12 @@ fn start_hit_test_loop(app: AppHandle) {
 
                 let (raw_over_cat, _) = if peek_static == "left" || peek_static == "right" {
                     if inside {
-                        is_over_interactive_silhouette(rx, ry, layout_static, peek_static)
+                        is_over_interactive_silhouette(rx, ry, &layout_str, peek_static)
                     } else {
                         (false, false)
                     }
                 } else if inside_pet {
-                    is_over_interactive_silhouette(pet_rx, pet_ry, layout_static, peek_static)
+                    is_over_interactive_silhouette(pet_rx, pet_ry, &layout_str, peek_static)
                 } else {
                     (false, false)
                 };
@@ -2035,6 +2045,7 @@ pub fn handle_window_event(app: &AppHandle, label: &str, kind: i32) -> bool {
 }
 
 pub fn run_kylin_app() -> Result<(), String> {
+    layouts::set_custom_layouts_enabled(false);
     let app = AppHandle::new();
     let app_for_win_ev = app.clone();
     let app_for_tray = app.clone();

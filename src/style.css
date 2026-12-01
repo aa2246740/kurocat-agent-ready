@@ -2474,6 +2474,11 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   color: #f3f4f6;
 }
 
+.lang-select optgroup {
+  background: #1b1e25;
+  color: #c8f538;
+}
+
 .select-chevron {
   position: absolute;
   right: 8px;
@@ -2481,6 +2486,15 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   transform: translateY(-50%);
   pointer-events: none;
   color: #9ca3af;
+}
+
+/* Layout dropdown: fixed width beside its label, full width inside the fallback menu */
+.select-wrap.layout-select-wrap {
+  width: 190px;
+}
+
+body:not(.menu-window-body) .select-wrap.layout-select-wrap {
+  width: 100%;
 }
 
 /* System Quick Action Row */
@@ -2905,4 +2919,9 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
 
 html.win7-ulw-mode .scheme-a-menu #render-mode-row {
   display: none !important;
+}
+
+/* Layout editor button */
+.kb-edit-btn {
+  width: 100%;
 }

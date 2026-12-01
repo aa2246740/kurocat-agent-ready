@@ -1,3 +1,5 @@
+import { getKeyboardLayout } from './keyboardLayout';
+
 interface DeskOptions {
   keyboardLayout: string;
   whiteKeyboard?: boolean;
@@ -7,8 +9,9 @@ interface DeskOptions {
 export function syncDeskOptions(settings: DeskOptions, mac: boolean, unavailable: boolean): void {
   const white = settings.whiteKeyboard === true;
   const trackpad = settings.trackpadEnabled === true;
+  const macFinish = getKeyboardLayout(settings.keyboardLayout).keycaps === 'macbook';
   document.querySelectorAll('[data-mac-finish]').forEach((el) => {
-    el.classList.toggle('hidden', settings.keyboardLayout !== 'macbook');
+    el.classList.toggle('hidden', !macFinish);
   });
   document.querySelectorAll('[data-pad-options]').forEach((el) => {
     el.classList.toggle('hidden', !mac);

@@ -186,7 +186,10 @@
     "display_short": "ディスプレイ",
     "display_free": "自由配置",
     "display_primary": "メイン",
-    "display_nth": "ディスプレイ {n}"
+    "display_nth": "ディスプレイ {n}",
+    "kb_custom_label": "カスタム配列",
+    "kb_unavailable": "配列を利用できません（65% で表示中）",
+    "kb_edit": "配列を編集…"
   },
   "privacy": {
     "keys_hidden": "🔒 パスワード入力中 · キー非表示",
@@ -292,5 +295,39 @@
     "system_menu": "環境設定",
     "quit": "KuroCat を終了",
     "feed_treat": "🐟 猫おやつをあげる"
+  },
+  "editor": {
+    "title": "配列エディター",
+    "newBlank": "空白を新規作成",
+    "new65": "65% を新規作成",
+    "new108": "108 を新規作成",
+    "import": "インポート",
+    "export": "エクスポート",
+    "undo": "元に戻す",
+    "redo": "やり直す",
+    "save": "保存",
+    "saveApply": "保存して使用",
+    "close": "閉じる",
+    "layouts": "配列ライブラリ",
+    "name": "名前",
+    "unsaved": "未保存",
+    "addKey": "キー追加",
+    "duplicateKey": "キー複製",
+    "deleteKey": "キー削除",
+    "hint": "ドラッグで移動 · 角でリサイズ · Alt=0.05U · 矢印で微調整",
+    "inspector": "キー",
+    "selectKey": "キーを選択",
+    "label": "キー表記",
+    "bubble": "バブル",
+    "accent": "アクセント",
+    "position": "位置 / サイズ (U)",
+    "add": "追加",
+    "record": "録音",
+    "recordHint": "キーを押してください…",
+    "apply": "適用",
+    "copy": "コピー",
+    "deleteLayout": "配列を削除",
+    "cancel": "キャンセル",
+    "ok": "OK"
   }
 }

@@ -8,8 +8,8 @@ import { BUILTIN_WEB_CATS } from '../website/src/builtinCats';
 import { catAudio } from './audio';
 import {
   getKeyboardLayout,
-  normalizeKeyboardLayout,
   resolveKeyByVk,
+  resolveLayoutKey,
   type KeyboardLayoutId,
 } from './keyboardLayout';
 import type { TreatFlavor, TreatStatusSnapshot } from './treatTypes';
@@ -341,7 +341,7 @@ function activateRenderEngine(prevSkinForHandover?: typeof currentSkin): void {
 engine.onTreatUpdate = (st) => handleTreatUpdate('2d', st);
 
 function computeKeySoundPan(vk: number): number {
-  const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(engine.keyboardLayout);
+  const kbLayout: KeyboardLayoutId = resolveLayoutKey(engine.keyboardLayout);
   const spec = resolveKeyByVk(vk, kbLayout);
   if (!spec) return 0;
   const layout = getKeyboardLayout(kbLayout);
@@ -417,7 +417,7 @@ function applySettings(payload: AndroidSettingsPayload): void {
 
   const layout: KeyboardLayoutId =
     payload.keyboardLayout !== undefined
-      ? normalizeKeyboardLayout(payload.keyboardLayout)
+      ? resolveLayoutKey(payload.keyboardLayout)
       : (lastLayout ?? '65');
   const orient: KeyboardOrientation =
     payload.keyboardOrientation === 'viewer'

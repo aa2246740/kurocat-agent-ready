@@ -1,4 +1,5 @@
 import { catAudio } from './audio';
+import { getKeyboardLayout } from './keyboardLayout';
 
 export type AgentStatusKind = 'working' | 'thinking' | 'waiting' | 'done' | 'error' | 'idle';
 export type AgentActionKind =
@@ -119,19 +120,22 @@ export function computeAgentBubbleAnchor(input: AgentBubbleAnchorInput): AgentBu
   const gapAbovePet = Math.max(4, Math.min(7, Math.round(stageH * 0.014)));
   const isDafeiyu = input.catBreed === 'dafeiyu';
   const layout = input.keyboardLayout;
+  const units = getKeyboardLayout(layout).totalUnits;
+  const isWideBoard = units >= 22;
+  const isCompactBoard = units >= 19;
 
   let headTopFrac: number;
   if (input.peekEdge === 'left' || input.peekEdge === 'right') {
     headTopFrac = isDafeiyu ? 0.285 : 0.275;
   } else if (isDafeiyu) {
-    headTopFrac = layout === '108' ? 0.195 : layout === '98' ? 0.205 : 0.215;
+    headTopFrac = isWideBoard ? 0.195 : isCompactBoard ? 0.205 : 0.215;
   } else if (input.is3D) {
-    if (layout === '108') headTopFrac = input.headphonesOn ? 0.185 : 0.208;
-    else if (layout === '98') headTopFrac = input.headphonesOn ? 0.159 : 0.184;
+    if (isWideBoard) headTopFrac = input.headphonesOn ? 0.185 : 0.208;
+    else if (isCompactBoard) headTopFrac = input.headphonesOn ? 0.159 : 0.184;
     else headTopFrac = input.headphonesOn ? 0.134 : 0.162;
   } else {
-    if (layout === '108') headTopFrac = input.headphonesOn ? 0.112 : 0.145;
-    else if (layout === '98') headTopFrac = input.headphonesOn ? 0.128 : 0.164;
+    if (isWideBoard) headTopFrac = input.headphonesOn ? 0.112 : 0.145;
+    else if (isCompactBoard) headTopFrac = input.headphonesOn ? 0.128 : 0.164;
     else headTopFrac = input.headphonesOn ? 0.146 : 0.186;
   }
 

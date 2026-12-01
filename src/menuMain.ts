@@ -13,7 +13,9 @@ import {
   type NameTagMaterial,
 } from './catNameTag';
 import type { TreatFlavor } from './treatTypes';
-import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } from './keyboardLayout';
+import { getRegisteredCustomLayouts, type KeyboardLayoutId } from './keyboardLayout';
+import { renderLayoutSelect } from './layoutOptions';
+import { applyLayoutsFile } from './layoutStore';
 import {
   applyDomTranslations,
   isMacPlatform,
@@ -269,6 +271,7 @@ const emotionsSummaryPillEl = document.getElementById('emotions-summary-pill') a
 const treatFedBadgeEl = document.getElementById('treat-fed-badge') as HTMLSpanElement | null;
 const btnOpenTailPickerEl = document.getElementById('btn-open-tail-picker') as HTMLButtonElement | null;
 const langSelectEl = document.getElementById('lang-select') as HTMLSelectElement | null;
+const kbLayoutSelectEl = document.getElementById('kb-layout-select') as HTMLSelectElement | null;
 const petStatusBannerEl = document.getElementById('pet-status-banner') as HTMLDivElement | null;
 const petStatusTextEl = document.getElementById('pet-status-text') as HTMLSpanElement | null;
 const btnPetStatusRestoreEl = document.getElementById('btn-pet-status-restore') as HTMLButtonElement | null;
@@ -570,19 +573,22 @@ function renderBreedPills(): void {
   }
 }
 
+function interactionLayoutLabel(): string {
+  const raw = (settings.keyboardLayout || '65').trim();
+  if (raw === '65') return t('menu.kb_65_short');
+  if (raw === '98') return t('menu.kb_98_short');
+  if (raw === '108') return t('menu.kb_108_short');
+  if (raw === 'macbook') return t('menu.kb_macbook');
+  const custom = getRegisteredCustomLayouts().find((def) => def.baseId === raw);
+  if (custom) return custom.name;
+  return t('menu.kb_unavailable');
+}
+
 function syncInteractCollapseUI(): void {
-  const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(settings.keyboardLayout);
-  const kbLabelKey =
-    kbLayout === '98'
-      ? 'menu.kb_98_short'
-      : kbLayout === '108'
-        ? 'menu.kb_108_short'
-        : kbLayout === 'macbook'
-          ? 'menu.kb_macbook'
-          : 'menu.kb_65_short';
+  const kbLabel = interactionLayoutLabel();
   const orientKey = settings.keyboardOrientation === 'viewer' ? 'menu.kb_viewer' : 'menu.kb_cat';
   if (kbSummaryPillEl) {
-    kbSummaryPillEl.textContent = `${t(kbLabelKey)} · ${t(orientKey)}`;
+    kbSummaryPillEl.textContent = `${kbLabel} · ${t(orientKey)}`;
     kbSummaryPillEl.classList.toggle('hidden', !interactCollapsed.keyboard);
   }
 
@@ -811,12 +817,9 @@ function syncUI(): void {
     updateVolumeSliderVisual(settings.soundVolume, settings.soundMuted);
   }
 
-  const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(settings.keyboardLayout);
   const kbOrient: KeyboardOrientation = settings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat';
   syncDeskOptions(settings, isMacPlatform(), padUnavailable);
-  document.querySelectorAll<HTMLButtonElement>('[data-kblayout]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.kblayout === kbLayout);
-  });
+  if (kbLayoutSelectEl) renderLayoutSelect(kbLayoutSelectEl, settings.keyboardLayout);
   document.querySelectorAll<HTMLButtonElement>('[data-kborient]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.kborient === kbOrient);
   });
@@ -1201,7 +1204,7 @@ async function bootstrap(): Promise<void> {
     }
 
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-emotion], [data-treatflavor], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma]',
+      '[data-action], [data-emotion], [data-treatflavor], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma]',
     );
     if (!target) return;
 
@@ -1312,12 +1315,6 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
-      const kbLayoutAttr = target.dataset.kblayout;
-      if (isKeyboardLayoutId(kbLayoutAttr)) {
-        void applySettingsPatch({ keyboardLayout: kbLayoutAttr });
-        return;
-      }
-
       const kbOrientAttr = target.dataset.kborient;
       if (kbOrientAttr === 'cat' || kbOrientAttr === 'viewer') {
         void applySettingsPatch({ keyboardOrientation: kbOrientAttr });
@@ -1347,6 +1344,11 @@ async function bootstrap(): Promise<void> {
       }
 
       switch (target.dataset.action) {
+        case 'open-layout-editor':
+          void invoke('open_layout_editor').catch((error) =>
+            console.error('Failed to open layout editor', error),
+          );
+          break;
         case 'toggle-privacy':
           void applySettingsPatch({ privacyPasswordGuard: !(settings.privacyPasswordGuard !== false) });
           break;
@@ -1516,6 +1518,14 @@ async function bootstrap(): Promise<void> {
     });
   }
 
+  if (kbLayoutSelectEl) {
+    kbLayoutSelectEl.addEventListener('change', () => {
+      void initReadyPromise.then(() => {
+        void applySettingsPatch({ keyboardLayout: kbLayoutSelectEl.value });
+      });
+    });
+  }
+
   if (displaySelectEl) {
     displaySelectEl.addEventListener('change', () => {
       syncDisplaySelectTooltip();
@@ -1660,6 +1670,7 @@ async function bootstrap(): Promise<void> {
       loadedAdmin,
       loadedRuntime,
       loadedDisplays,
+      loadedLayouts,
     ] = await Promise.all([
       invoke<AppSettings>('get_settings'),
       invoke<CatSkinConfig[]>('get_cats'),
@@ -1676,7 +1687,9 @@ async function bootstrap(): Promise<void> {
         selectedId: null,
         displays: [],
       })),
+      invoke<unknown>('get_keyboard_layouts').catch(() => null),
     ]);
+    if (loadedLayouts) applyLayoutsFile(loadedLayouts);
     settings = loadedSettings;
     adminStatus = loadedAdmin;
     petRuntimeStatus = loadedRuntime;
@@ -2028,6 +2041,11 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  await listen<unknown>('kuro-layouts', (ev) => {
+    applyLayoutsFile(ev.payload);
+    syncUI();
+  });
+
   await listen<CatSkinConfig[]>('kuro-cats', (ev) => {
     if (Array.isArray(ev.payload) && ev.payload.length > 0) {
       catList = ev.payload;
@@ -2065,6 +2083,7 @@ async function bootstrap(): Promise<void> {
         hkStatus,
         latestRuntime,
         latestDisplays,
+        latestLayouts,
       ] = await Promise.all([
         invoke<AppSettings>('get_settings'),
         invoke<CatSkinConfig[]>('get_cats'),
@@ -2075,7 +2094,9 @@ async function bootstrap(): Promise<void> {
         invoke<DisplaySelectorState>('get_display_selector_state').catch(
           () => displaySelectorState,
         ),
+        invoke<unknown>('get_keyboard_layouts').catch(() => null),
       ]);
+      if (latestLayouts) applyLayoutsFile(latestLayouts);
       settings = latestSettings;
       petRuntimeStatus = latestRuntime;
       displaySelectorState = latestDisplays;
