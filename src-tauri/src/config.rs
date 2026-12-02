@@ -565,6 +565,37 @@ pub fn normalize_tail_key_ids(raw: &[String]) -> Vec<String> {
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TypingSoundProfile {
+    #[default]
+    Default,
+    Linear,
+    Tactile,
+    Clicky,
+}
+
+impl TypingSoundProfile {
+    pub fn from_setting(value: &serde_json::Value) -> Self {
+        match value.as_str() {
+            Some("linear") => Self::Linear,
+            Some("tactile") => Self::Tactile,
+            Some("clicky") => Self::Clicky,
+            _ => Self::Default,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TypingSoundProfile {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // Keep the rest of the settings readable if a saved profile is invalid.
+        serde_json::Value::deserialize(deserializer).map(|value| Self::from_setting(&value))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -595,6 +626,8 @@ pub struct AppSettings {
     pub idle_purr_enabled: bool,
     #[serde(default)]
     pub typing_sound_enabled: bool,
+    #[serde(default)]
+    pub typing_sound_profile: TypingSoundProfile,
     #[serde(default = "default_sound_volume")]
     pub sound_volume: f64,
     #[serde(default)]
@@ -687,6 +720,7 @@ impl Default for AppSettings {
             sound_enabled: true,
             idle_purr_enabled: false,
             typing_sound_enabled: false,
+            typing_sound_profile: TypingSoundProfile::default(),
             sound_volume: default_sound_volume(),
             sound_muted: false,
             expression_hotkeys: default_expression_hotkeys(),
@@ -1054,6 +1088,7 @@ mod tests {
         assert_eq!(parsed.tail_key_mode, "smart");
         assert_eq!(parsed.tail_key_ids, default_tail_key_ids());
         assert!(!parsed.typing_sound_enabled);
+        assert_eq!(parsed.typing_sound_profile, TypingSoundProfile::Default);
     }
 
     #[test]
@@ -1077,6 +1112,26 @@ mod tests {
 
         let round_tripped: AppSettings = serde_json::from_value(serialized).expect("round-trip should parse");
         assert!(round_tripped.typing_sound_enabled);
+    }
+
+    #[test]
+    fn typing_sound_profile_round_trips_and_defaults_on_invalid_values() {
+        let mut settings = serde_json::to_value(AppSettings::default()).unwrap();
+        settings["typingSoundEnabled"] = serde_json::json!(true);
+        for (value, expected) in [
+            (serde_json::json!("default"), "default"),
+            (serde_json::json!("linear"), "linear"),
+            (serde_json::json!("tactile"), "tactile"),
+            (serde_json::json!("clicky"), "clicky"),
+            (serde_json::json!("unknown"), "default"),
+            (serde_json::Value::Null, "default"),
+        ] {
+            settings["typingSoundProfile"] = value;
+            let parsed: AppSettings = serde_json::from_value(settings.clone()).unwrap();
+            assert!(parsed.typing_sound_enabled);
+            let serialized = serde_json::to_value(parsed).unwrap();
+            assert_eq!(serialized["typingSoundProfile"].as_str(), Some(expected));
+        }
     }
 
     #[test]

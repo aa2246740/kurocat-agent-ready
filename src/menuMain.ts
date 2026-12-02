@@ -1,5 +1,7 @@
 import './style.css';
 import { syncDeskOptions } from './deskOptions';
+import { catAudio as typingPreviewAudio } from './audio';
+import { normalizeTypingSoundProfile, type TypingSoundProfile } from './typingSoundProfile';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { DEFAULT_TAIL_KEY_IDS, type KeyboardOrientation, type TailKeyMode } from './tailKeyTypes';
@@ -40,6 +42,7 @@ interface AppSettings {
   soundEnabled: boolean;
   idlePurrEnabled?: boolean;
   typingSoundEnabled?: boolean;
+  typingSoundProfile?: TypingSoundProfile;
   soundVolume?: number;
   soundMuted?: boolean;
   expressionHotkeys?: boolean;
@@ -261,6 +264,8 @@ const scaleValueEl = document.getElementById('scale-value') as HTMLButtonElement
 const opacitySliderEl = document.getElementById('opacity-slider') as HTMLInputElement | null;
 const opacityValueEl = document.getElementById('opacity-value') as HTMLButtonElement | null;
 const volumeSliderEl = document.getElementById('volume-slider') as HTMLInputElement | null;
+const typingSoundProfileEl = document.querySelector<HTMLSelectElement>('#typing-sound-profile');
+const typingSoundPreviewEl = document.querySelector<HTMLButtonElement>('#btn-typing-sound-preview');
 const volumeValueEl = document.getElementById('volume-value') as HTMLButtonElement | null;
 const btnVolumeMuteEl = document.getElementById('btn-volume-mute') as HTMLButtonElement | null;
 const btnHeaderMuteEl = document.getElementById('btn-header-mute') as HTMLButtonElement | null;
@@ -491,6 +496,9 @@ function updateVolumeSliderVisual(volumeVal: number | undefined, mutedFlag: bool
   const norm = normalizeVolume(volumeVal);
   const pctNum = Math.round(norm * 100);
   const effectivelyMuted = Boolean(mutedFlag) || pctNum === 0;
+  if (typingSoundPreviewEl) typingSoundPreviewEl.disabled = effectivelyMuted;
+  typingPreviewAudio.setMasterVolume(norm);
+  typingPreviewAudio.setMuted(Boolean(mutedFlag));
   if (volumeSliderEl) {
     volumeSliderEl.value = String(pctNum);
     volumeSliderEl.style.setProperty('--pct', `${pctNum}%`);
@@ -714,6 +722,10 @@ function syncUI(): void {
   setToggleSwitch('sw-sound', settings.soundEnabled);
   setToggleSwitch('sw-idle-purr', Boolean(settings.idlePurrEnabled));
   setToggleSwitch('sw-typing-sound', Boolean(settings.typingSoundEnabled));
+  const typingSoundProfile = normalizeTypingSoundProfile(settings.typingSoundProfile);
+  if (typingSoundProfileEl) typingSoundProfileEl.value = typingSoundProfile;
+  typingSoundPreviewEl?.setAttribute('aria-label', t('menu.typing_sound_preview'));
+  typingPreviewAudio.setTypingSoundProfile(typingSoundProfile);
   setToggleSwitch('sw-switch-animation', settings.laoWuHandover !== false);
   setToggleSwitch('sw-emotion-hotkeys', settings.expressionHotkeys !== false);
   setToggleSwitch('sw-top', settings.alwaysOnTop);
@@ -1551,6 +1563,16 @@ async function bootstrap(): Promise<void> {
           break;
       }
     });
+  });
+
+  typingSoundProfileEl?.addEventListener('change', () => {
+    const typingSoundProfile = normalizeTypingSoundProfile(typingSoundProfileEl.value);
+    void initReadyPromise.then(() => applySettingsPatch({ typingSoundProfile }));
+  });
+
+  typingSoundPreviewEl?.addEventListener('click', () => {
+    typingPreviewAudio.setTypingSoundEnabled(true);
+    void typingPreviewAudio.previewTypingSound();
   });
 
   if (langSelectEl) {

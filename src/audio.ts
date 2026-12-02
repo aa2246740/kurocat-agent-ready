@@ -2,6 +2,7 @@ import purrMp3Url from './assets/audio/purr.mp3?url';
 import tailPokeYowlMp3Url from './assets/audio/tail_poke_yowl.mp3?url';
 import handoverYowlMp3Url from './assets/audio/handover_yowl.mp3?url';
 import siameseYowl from './handoverLite/yowl.json';
+import { normalizeTypingSoundProfile, type TypingSoundProfile } from './typingSoundProfile';
 
 export type TypingSoundSlot =
   | 'k0'
@@ -22,27 +23,33 @@ export type TypingSoundSlot =
   | 'enter'
   | 'enter_up'
   | 'backspace'
+  | 'backspace_up'
   | 'mouse_down0'
   | 'mouse_up0'
   | 'mouse_down1';
 
 const KEY_DOWN_SLOTS: readonly TypingSoundSlot[] = ['k0', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7'];
 const KEY_UP_SLOTS: readonly TypingSoundSlot[] = ['up0', 'up1', 'up2', 'up3'];
-const ALL_TYPING_SLOTS: readonly TypingSoundSlot[] = [
-  'k0', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7',
-  'up0', 'up1', 'up2', 'up3',
-  'space0', 'space1', 'space_up',
+const RECORDED_KEY_DOWN_SLOTS = KEY_DOWN_SLOTS.slice(0, 5);
+const SPECIAL_KEY_SLOTS: readonly TypingSoundSlot[] = [
+  'space0', 'space_up',
   'enter', 'enter_up', 'backspace',
-  'mouse_down0', 'mouse_up0', 'mouse_down1',
 ];
-const TYPING_SOUND_URLS = import.meta.glob<string>('./assets/audio/typing/*.mp3', {
-  eager: true,
-  import: 'default',
-  query: '?url',
-});
+const DEFAULT_KEY_SLOTS: readonly TypingSoundSlot[] = [
+  ...KEY_DOWN_SLOTS, ...KEY_UP_SLOTS, ...SPECIAL_KEY_SLOTS, 'space1',
+];
+const RECORDED_KEY_SLOTS: readonly TypingSoundSlot[] = [
+  ...RECORDED_KEY_DOWN_SLOTS, 'up0', ...SPECIAL_KEY_SLOTS, 'backspace_up',
+];
+const MOUSE_SLOTS: readonly TypingSoundSlot[] = ['mouse_down0', 'mouse_up0', 'mouse_down1'];
+const TYPING_SOUND_URLS = import.meta.glob<string>(
+  ['./assets/audio/typing/*.mp3', './assets/audio/typing/*/*.wav'],
+  { eager: true, import: 'default', query: '?url' },
+);
 
-function getTypingSoundUrl(slot: TypingSoundSlot): string | undefined {
-  return TYPING_SOUND_URLS[`./assets/audio/typing/${slot}.mp3`];
+function getTypingSoundUrl(slot: TypingSoundSlot, profile: TypingSoundProfile): string | undefined {
+  const file = profile === 'default' || MOUSE_SLOTS.includes(slot) ? `${slot}.mp3` : `${profile}/${slot}.wav`;
+  return TYPING_SOUND_URLS[`./assets/audio/typing/${file}`];
 }
 
 class CatAudio {
@@ -50,6 +57,7 @@ class CatAudio {
   private enabled = true;
   private idlePurrEnabled = false;
   private typingSoundEnabled = false;
+  private typingSoundProfile: TypingSoundProfile = 'default';
   private masterVolume = 1.0;
   private muted = false;
   private graphReady = false;
@@ -87,7 +95,7 @@ class CatAudio {
   private rebuildTimer: number | null = null;
   private idleCloseTimer: number | null = null;
   private rareBufferSweepTimer: number | null = null;
-  private typingBuffers: Map<TypingSoundSlot, AudioBuffer> | null = null;
+  private typingBuffers: { profile: TypingSoundProfile | null; slots: Map<TypingSoundSlot, AudioBuffer> } | null = null;
   private typingDecodePromise: Promise<void> | null = null;
   private typingDecodeFailedCtx: AudioContext | null = null;
   private typingDecodeRetryAfterMs = 0;
@@ -189,7 +197,20 @@ class CatAudio {
       this.typingBuffers = null;
       this.typingDecodePromise = null;
       this.typingDecodeFailedCtx = null;
+      this.typingDecodeRetryAfterMs = 0;
       this.teardownIfAllSilent();
+    }
+  }
+
+  public setTypingSoundProfile(value: TypingSoundProfile | undefined): void {
+    const profile = normalizeTypingSoundProfile(value);
+    if (profile === this.typingSoundProfile) return;
+    this.typingSoundProfile = profile;
+    this.typingDecodePromise = null;
+    this.typingDecodeFailedCtx = null;
+    this.typingDecodeRetryAfterMs = 0;
+    if (this.ctx && this.typingSoundEnabled && !this.isEffectivelyMuted()) {
+      void this.prewarmTypingBuffers(this.ctx);
     }
   }
 
@@ -511,7 +532,8 @@ class CatAudio {
       }
     }
     if (this.typingSoundEnabled && !this.isEffectivelyMuted()) {
-      this.prewarmTypingBuffers();
+      const ctx = this.getTypingContext();
+      if (ctx) void this.prewarmTypingBuffers(ctx);
     }
   }
 
@@ -829,51 +851,55 @@ class CatAudio {
     });
   }
 
-  private prewarmTypingBuffers(): void {
-    if (!this.typingSoundEnabled) return;
-    const ctx = this.ensureAudioContext();
-    if (!ctx) return;
+  private prewarmTypingBuffers(ctx: AudioContext): Promise<void> | null {
+    const profile = this.typingSoundProfile;
+    if (this.typingBuffers?.profile === profile) return null;
+    if (this.typingDecodePromise) return this.typingDecodePromise;
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (
-      this.typingBuffers ||
-      this.typingDecodePromise ||
-      (this.typingDecodeFailedCtx === ctx && nowMs < this.typingDecodeRetryAfterMs)
-    ) {
-      return;
+    if (this.typingDecodeFailedCtx === ctx && nowMs < this.typingDecodeRetryAfterMs) {
+      return null;
     }
 
-    const targetCtx = ctx;
-    const decodeTask = (async () => {
+    const keySlots = profile === 'default' ? DEFAULT_KEY_SLOTS : RECORDED_KEY_SLOTS;
+    const previousSlots = this.typingBuffers?.slots;
+    const decodeTask: Promise<void> = Promise.resolve().then(async () => {
+      if (this.typingDecodePromise !== decodeTask) return;
       const decodedMap = new Map<TypingSoundSlot, AudioBuffer>();
       await Promise.all(
-        ALL_TYPING_SLOTS.map(async (slot) => {
-          if (this.ctx !== targetCtx || !this.typingSoundEnabled) return;
+        [...keySlots, ...MOUSE_SLOTS].map(async (slot) => {
           try {
-            const url = getTypingSoundUrl(slot);
+            const mouseBuffer = MOUSE_SLOTS.includes(slot) ? previousSlots?.get(slot) : undefined;
+            if (mouseBuffer) {
+              decodedMap.set(slot, mouseBuffer);
+              return;
+            }
+            const url = getTypingSoundUrl(slot, profile);
             if (!url) return;
             const ab = await CatAudio.fetchAudioArrayBuffer(url);
-            const decoded = await CatAudio.decodeAudioBuffer(targetCtx, ab);
-            if (this.ctx === targetCtx && this.typingSoundEnabled) {
-              decodedMap.set(slot, CatAudio.trimLeadingSilence(targetCtx, decoded));
-            }
+            if (this.typingDecodePromise !== decodeTask) return;
+            const decoded = await CatAudio.decodeAudioBuffer(ctx, ab);
+            decodedMap.set(slot, CatAudio.trimLeadingSilence(ctx, decoded));
           } catch {
             // Ignore per-slot decode failure on restricted WebView backends
           }
         }),
       );
-      if (this.ctx === targetCtx && this.typingSoundEnabled) {
-        if (decodedMap.size > 0) {
-          this.typingBuffers = decodedMap;
-          this.typingDecodeFailedCtx = null;
-          this.typingDecodeRetryAfterMs = 0;
-        } else if (typeof document === 'undefined' || !document.hidden) {
+      // Profile changes, disabling the effect and teardown all invalidate this task.
+      if (this.typingDecodePromise !== decodeTask) return;
+      if (keySlots.some((slot) => decodedMap.has(slot))) {
+        this.typingBuffers = { profile, slots: decodedMap };
+        this.typingDecodeFailedCtx = null;
+        this.typingDecodeRetryAfterMs = 0;
+      } else {
+        this.typingBuffers = { profile: null, slots: decodedMap };
+        if (typeof document === 'undefined' || !document.hidden) {
           // Back off briefly instead of permanently poisoning this AudioContext (#119)
-          this.typingDecodeFailedCtx = targetCtx;
+          this.typingDecodeFailedCtx = ctx;
           this.typingDecodeRetryAfterMs =
             (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 5000;
         }
       }
-    })()
+    })
       .catch(() => {})
       .finally(() => {
         if (this.typingDecodePromise === decodeTask) {
@@ -882,22 +908,23 @@ class CatAudio {
       });
 
     this.typingDecodePromise = decodeTask;
+    return decodeTask;
   }
 
   private randRange(min: number, max: number): number {
     return min + Math.random() * (max - min);
   }
 
-  private playTypingSlot(slot: TypingSoundSlot, gain: number, playbackRate: number, pan: number): void {
+  private playTypingSlot(slot: TypingSoundSlot, gain: number, playbackRate: number, pan: number, delay = 0): void {
     if (!this.typingSoundEnabled) return;
     try {
       const ctx = this.getTypingContext();
       if (!ctx) return;
-      if (!this.typingBuffers) {
-        this.prewarmTypingBuffers();
-        return;
+      if (this.typingBuffers?.profile !== this.typingSoundProfile) {
+        void this.prewarmTypingBuffers(ctx);
+        if (!MOUSE_SLOTS.includes(slot)) return;
       }
-      const buf = this.typingBuffers.get(slot);
+      const buf = this.typingBuffers?.slots.get(slot);
       if (!buf) return;
 
       const src = ctx.createBufferSource();
@@ -937,10 +964,22 @@ class CatAudio {
         }
       };
 
-      src.start();
+      src.start(delay > 0 ? ctx.currentTime + delay : 0);
     } catch {
       // Never throw on macOS WKWebView / Linux WebKitGTK / missing audio hardware
     }
+  }
+
+  public async previewTypingSound(): Promise<void> {
+    const ctx = this.getTypingContext();
+    if (!ctx) return;
+    const profile = this.typingSoundProfile;
+    await this.prewarmTypingBuffers(ctx);
+    if (this.ctx !== ctx || this.typingSoundProfile !== profile) return;
+    this.playTypingSlot('k0', 0.58, 1, 0);
+    this.playTypingSlot('up0', 0.52, 1, 0, 0.085);
+    this.playTypingSlot('space0', 0.58, 1, 0, 0.22);
+    this.playTypingSlot('space_up', 0.52, 1, 0, 0.305);
   }
 
   public playKeyDown(vk: number, pan = 0): void {
@@ -948,13 +987,14 @@ class CatAudio {
     try {
       let slot: TypingSoundSlot;
       if (vk === 0x20) {
-        slot = this.spaceIndex++ % 2 === 0 ? 'space0' : 'space1';
+        slot = this.typingSoundProfile === 'default' && this.spaceIndex++ % 2 === 1 ? 'space1' : 'space0';
       } else if (vk === 0x0d || vk === 0x10d) {
         slot = 'enter';
       } else if (vk === 0x08) {
         slot = 'backspace';
       } else {
-        slot = KEY_DOWN_SLOTS[this.keyDownIndex++ % KEY_DOWN_SLOTS.length];
+        const slots = this.typingSoundProfile === 'default' ? KEY_DOWN_SLOTS : RECORDED_KEY_DOWN_SLOTS;
+        slot = slots[this.keyDownIndex++ % slots.length];
       }
       const gain = 0.58 * this.randRange(0.93, 1.05);
       const rate = this.randRange(0.985, 1.015);
@@ -972,6 +1012,8 @@ class CatAudio {
         slot = 'space_up';
       } else if (vk === 0x0d || vk === 0x10d) {
         slot = 'enter_up';
+      } else if (this.typingSoundProfile !== 'default') {
+        slot = vk === 0x08 ? 'backspace_up' : 'up0';
       } else {
         slot = KEY_UP_SLOTS[this.keyUpIndex++ % KEY_UP_SLOTS.length];
       }

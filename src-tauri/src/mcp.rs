@@ -2024,6 +2024,7 @@ fn tool_definitions() -> Value {
                     "soundEnabled": { "type": "boolean" },
                     "idlePurrEnabled": { "type": "boolean", "description": "Play soft purring during idle keyboard kneading (default: false)." },
                     "typingSoundEnabled": { "type": "boolean" },
+                    "typingSoundProfile": { "type": "string", "enum": ["default", "linear", "tactile", "clicky"], "description": "Keyboard switch sound profile." },
                     "soundVolume": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Master sound volume from 0.0 (0%) to 1.0 (100%, default)." },
                     "soundMuted": { "type": "boolean", "description": "Mute all KuroCat sounds when true (default: false)." },
                     "expressionHotkeys": { "type": "boolean", "description": "Enable global Alt+Shift+1..6 / 0 expression hotkeys synced to desktop pet and OBS (default: true)." },
@@ -2346,6 +2347,9 @@ fn execute_tool(
             }
             if let Some(b) = args.get("typingSoundEnabled").and_then(|v| v.as_bool()) {
                 s.typing_sound_enabled = b;
+            }
+            if let Some(profile) = args.get("typingSoundProfile") {
+                s.typing_sound_profile = crate::config::TypingSoundProfile::from_setting(profile);
             }
             if let Some(vol) = args.get("soundVolume").and_then(|v| v.as_f64()) {
                 s.sound_volume = crate::config::normalize_sound_volume(vol);

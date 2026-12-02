@@ -784,7 +784,8 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   min-width: 0;
 }
 
-.volume-mute-btn {
+.volume-mute-btn,
+.typing-sound-preview-btn {
   width: 21px;
   height: 21px;
   padding: 0;
@@ -800,7 +801,8 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-.volume-mute-btn:hover {
+.volume-mute-btn:hover,
+.typing-sound-preview-btn:enabled:hover {
   background: rgba(200, 245, 56, 0.16);
   border-color: rgba(200, 245, 56, 0.45);
 }
@@ -1720,6 +1722,24 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   align-items: center;
   width: 160px;
   flex-shrink: 0;
+}
+
+.typing-sound-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 160px;
+  flex-shrink: 0;
+}
+
+.typing-sound-controls .select-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.typing-sound-preview-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* Custom Pause/Resume Hotkey Recorder */

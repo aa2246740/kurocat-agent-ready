@@ -354,6 +354,27 @@
               </span>
               <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
             </button>
+            <div class="setting-row">
+              <label class="setting-label" for="typing-sound-profile" data-i18n="menu.typing_sound_profile">轴体音效</label>
+              <div class="typing-sound-controls">
+                <div class="select-wrap">
+                  <select class="lang-select" id="typing-sound-profile">
+                    <option value="default" data-i18n="menu.typing_sound_profile_default">原版</option>
+                    <option value="linear" data-i18n="menu.typing_sound_profile_linear">线性轴</option>
+                    <option value="tactile" data-i18n="menu.typing_sound_profile_tactile">段落轴</option>
+                    <option value="clicky" data-i18n="menu.typing_sound_profile_clicky">有声段落轴</option>
+                  </select>
+                  <svg class="select-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 9l6 6 6-6"></path>
+                  </svg>
+                </div>
+                <button class="typing-sound-preview-btn" id="btn-typing-sound-preview" type="button" title="试听轴体音效" data-i18n-title="menu.typing_sound_preview">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M8 5v14l11-7z"></path>
+                  </svg>
+                </button>
+              </div>
+            </div>
           </section>
         </div>
 
