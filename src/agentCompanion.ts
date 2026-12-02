@@ -151,6 +151,8 @@ export class AgentCompanionController {
 
   private activeStatus: AgentStatusKind = 'idle';
   private privacyPaused = false;
+  /** Read-only observers participate only in typing arbitration, never the hook bubble map. */
+  private passiveWorking = false;
   /** Per-session stacked bubbles; Map preserves insertion order = bottom-to-top stack order (CSS column-reverse). */
   private readonly bubbles = new Map<string, SessionBubble>();
   /** Per-session ordering & post-done race guard (#128). */
@@ -177,12 +179,29 @@ export class AgentCompanionController {
     this.onLayoutChange = opts.onLayoutChange;
   }
 
+  public setPassiveStatus(status: 'working' | 'waiting' | 'idle'): void {
+    this.passiveWorking = status === 'working';
+    this.syncTyping();
+  }
+
+  public clearPassiveStatus(): void {
+    this.passiveWorking = false;
+    this.syncTyping();
+  }
+
+  public showWorkMood(level: number): void {
+    if (this.privacyPaused || level < 1 || this.bubbles.size > 0) return;
+    const target = this.getTarget();
+    if (level >= 2) target?.triggerCrossDemo();
+    else target?.triggerCuriousDemo(this.is3DTarget() ? 1.5 : 1500);
+  }
+
   public setPrivacyMode(active: boolean): void {
     const next = Boolean(active);
     if (this.privacyPaused === next) return;
     this.privacyPaused = next;
     if (this.privacyPaused) {
-      this.releaseAllVirtualKeys();
+      this.stopAutoTyping();
       // Hide stack visually during password entry without wiping active session state (#128)
       this.bubbleEl?.classList.add('hidden');
     } else {
@@ -706,7 +725,7 @@ export class AgentCompanionController {
       this.stopAutoTyping();
       return;
     }
-    let anyAutoTyping = false;
+    let anyAutoTyping = this.passiveWorking;
     for (const b of this.bubbles.values()) {
       if (b.autoType && (b.status === 'working' || b.status === 'thinking')) {
         anyAutoTyping = true;
@@ -738,6 +757,7 @@ export class AgentCompanionController {
   }
 
   public dispose(): void {
+    this.passiveWorking = false;
     this.stopAutoTyping();
     this.hideBubble();
     this.sessionGuards.clear();

@@ -5,6 +5,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
+// The first observation (including a disabled guard) must publish a state so
+// late-starting views can remain concealed until the detector is ready.
+fn privacy_state_changed(previous: Option<bool>, current: bool) -> bool {
+    previous != Some(current)
+}
+
+fn publish_privacy_state(app: &AppHandle, previous: &mut Option<bool>, current: bool) {
+    if privacy_state_changed(*previous, current) {
+        let _ = app.emit("kuro-privacy", current);
+        *previous = Some(current);
+    }
+}
+
 /// Starts a lightweight background watcher that detects when the OS focus is inside a
 /// password field (Windows UI Automation `IsPassword` + Win32 `ES_PASSWORD`; macOS native
 /// `IsSecureEventInputEnabled` + `AXSecureTextField`; Linux passive AT-SPI2 D-Bus focus
@@ -22,6 +35,7 @@ pub fn start_password_privacy_watcher(
         let mut mac_ax = mac_impl::MacAxGuard::new();
 
         let mut active = false;
+        let mut last_reported = None;
         let mut clear_streak: u8 = 0;
 
         loop {
@@ -38,8 +52,8 @@ pub fn start_password_privacy_watcher(
                     active = false;
                     clear_streak = 0;
                     input_hook::set_password_privacy_active(false);
-                    let _ = app.emit("kuro-privacy", false);
                 }
+                publish_privacy_state(&app, &mut last_reported, active);
                 continue;
             }
 
@@ -57,7 +71,6 @@ pub fn start_password_privacy_watcher(
                 if !active {
                     active = true;
                     input_hook::set_password_privacy_active(true);
-                    let _ = app.emit("kuro-privacy", true);
                 }
             } else if active {
                 // Brief 2-tick (~280ms) debounce before exiting so focus flickers inside a login form don't flash open
@@ -66,11 +79,26 @@ pub fn start_password_privacy_watcher(
                     active = false;
                     clear_streak = 0;
                     input_hook::set_password_privacy_active(false);
-                    let _ = app.emit("kuro-privacy", false);
                 }
             }
+            publish_privacy_state(&app, &mut last_reported, active);
         }
     });
+}
+
+#[cfg(test)]
+mod initial_privacy_notification_tests {
+    use super::privacy_state_changed;
+
+    #[test]
+    fn first_detection_always_notifies_including_disabled_guard() {
+        assert!(privacy_state_changed(None, false));
+        assert!(privacy_state_changed(None, true));
+        assert!(!privacy_state_changed(Some(false), false));
+        assert!(!privacy_state_changed(Some(true), true));
+        assert!(privacy_state_changed(Some(false), true));
+        assert!(privacy_state_changed(Some(true), false));
+    }
 }
 
 /// Strict semantic password-field label matcher shared across Windows (UIA/MSAA) and macOS

@@ -129,6 +129,10 @@ Custom skins are stored in `%APPDATA%\kuro-cat-pet\cats.json` (Windows) or `~/Li
 
 ---
 
+### Optional: passive work companion
+
+Enable Work companion in settings to observe local DSH and Codex sessions read-only, showing task titles and public progress without installing a host plugin or changing hooks. Supports rotating multiple sessions and a minimal one-line display. It is off by default; see [privacy, usage and limitations](../WORK-COMPANION.md) and the [adapter guide](../CONTRIBUTING-ADAPTERS.md).
+
 ## ✨ Highlights
 
 <img src="../features-3d-showcase-en.webp" alt="KuroCat 3D Highlights: 108-key & gaming headset, 6 fluffy 3D breeds with fish tag & MacBook trackpad, OS-level password privacy guard" width="100%" />

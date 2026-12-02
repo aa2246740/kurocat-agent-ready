@@ -4,6 +4,7 @@ mod bubble_headroom;
 mod cats;
 mod companion_hooks;
 mod config;
+mod companion;
 mod game_detect;
 mod gamepad;
 mod handover_stage;
@@ -2692,6 +2693,7 @@ async fn record_treat_fed(
 #[tauri::command]
 async fn preview_scale(app: AppHandle, scale: f64) {
     let clamped = scale.clamp(0.20, 1.50);
+    companion::preview_appearance(&app, Some(clamped), None);
     let _ = app.emit("kuro-scale-preview", clamped);
 }
 
@@ -2702,6 +2704,7 @@ async fn preview_opacity(app: AppHandle, opacity: f64) {
     if win_needs_win7_ulw() {
         win7_layered::set_opacity(clamped);
     }
+    companion::preview_appearance(&app, None, Some(clamped));
     let _ = app.emit("kuro-opacity-preview", clamped);
 }
 
@@ -9086,6 +9089,8 @@ pub fn run() {
             input_hook::set_expression_hotkeys_enabled(s.expression_hotkeys);
             input_hook::set_pause_hotkey(&s.pause_hotkey);
             input_hook::start_global_hooks(handle.clone());
+            // Subscribe before the password watcher can emit its initial state.
+            companion::start(&handle, settings_for_setup.clone(), paused_for_setup.clone());
             privacy::start_password_privacy_watcher(
                 handle.clone(),
                 settings_for_setup.clone(),
@@ -9258,6 +9263,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            companion::get_companion_snapshot,
+            companion::save_companion_settings,
             obs::load_local_whale_avatar,
             get_settings,
             trackpad_unavailable,

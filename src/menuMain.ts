@@ -1,3 +1,4 @@
+import { mountCompanionSettings } from './companionUi';
 import './style.css';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
@@ -120,7 +121,7 @@ interface DisplaySelectorState {
   displays: DisplayOption[];
 }
 
-type MenuTabId = 'appearance' | 'interact' | 'system';
+type MenuTabId = 'appearance' | 'interact' | 'system' | 'work';
 type InteractSectionId = 'keyboard' | 'peripherals' | 'emotions' | 'companion';
 
 const BREED_COLLAPSED_STORAGE_KEY = 'kurocat_breed_collapsed';
@@ -1201,7 +1202,7 @@ async function bootstrap(): Promise<void> {
     const tabBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-tab]');
     if (tabBtn) {
       const next = tabBtn.dataset.tab;
-      if (next === 'appearance' || next === 'interact' || next === 'system') {
+      if (next === 'appearance' || next === 'interact' || next === 'system' || next === 'work') {
         switchTab(next);
       }
       return;
@@ -1797,7 +1798,7 @@ async function bootstrap(): Promise<void> {
       }
     }
     const qTab = params.get('tab');
-    if (qTab === 'appearance' || qTab === 'interact' || qTab === 'system') activeTab = qTab;
+    if (qTab === 'appearance' || qTab === 'interact' || qTab === 'system' || qTab === 'work') activeTab = qTab;
     if (params.get('muted') === '1') settings.soundMuted = true;
     const qVol = params.get('vol');
     if (qVol !== null && Number.isFinite(Number(qVol))) {
@@ -1838,6 +1839,8 @@ async function bootstrap(): Promise<void> {
   });
   syncUI();
   renderFooterUpdateState();
+  const workHost = document.getElementById('kuro-work-settings');
+  if (workHost) await mountCompanionSettings(workHost);
   switchTab(activeTab);
   resolveInitReady();
 

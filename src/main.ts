@@ -1,3 +1,4 @@
+import { motorStatus, type CompanionSnapshot } from './companionModel';
 import './pet.css';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -2874,6 +2875,23 @@ async function bootstrap(): Promise<void> {
       cleanupTransientPetOverlays();
     }
   });
+
+  let workMood = 0;
+  let companionUpdatedMs = 0;
+  const applyCompanion = (snapshot: CompanionSnapshot) => {
+    if (snapshot.updatedMs < companionUpdatedMs) return;
+    companionUpdatedMs = snapshot.updatedMs;
+    if (!snapshot.settings.enabled) {
+      agentCompanion.clearPassiveStatus();
+      workMood = 0;
+      return;
+    }
+    agentCompanion.setPassiveStatus(motorStatus(snapshot));
+    if (snapshot.moodLevel > workMood) agentCompanion.showWorkMood(snapshot.moodLevel);
+    workMood = snapshot.moodLevel;
+  };
+  await listen<CompanionSnapshot>('kuro-work-companion', ev => applyCompanion(ev.payload));
+  void invoke<CompanionSnapshot>('get_companion_snapshot').then(applyCompanion).catch(() => {});
 
   await listen<AgentCompanionEvent>('kuro-agent-event', (ev) => {
     agentCompanion.handleEvent(ev.payload);

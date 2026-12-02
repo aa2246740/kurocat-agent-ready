@@ -131,6 +131,10 @@
 
 ---
 
+### 可选：免插件工作陪伴
+
+在设置中启用工作陪伴后，可只读观察本机 DSH 和 Codex 会话，以气泡显示任务标题及公开进度，无需为源工具安装插件或修改 hooks。支持多会话轮播及极简单行模式。功能默认关闭；数据处理、兼容性及限制见 [工作陪伴说明](docs/WORK-COMPANION.md)，适配器开发见 [贡献指南](docs/CONTRIBUTING-ADAPTERS.md)。
+
 ## ✨ 核心特性
 
 <img src="docs/features-3d-showcase.webp" alt="KuroCat 3D 核心特性：108 键与电竞耳机、多品种毛绒 3D 与小鱼猫牌、输密码系统级自动防偷窥" width="100%" />
