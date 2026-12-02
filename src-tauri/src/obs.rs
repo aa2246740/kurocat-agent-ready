@@ -176,8 +176,10 @@ pub fn obs_url(port: u16) -> String {
 
 pub fn set_privacy_active(active: bool) {
     OBS_PRIVACY_ACTIVE.store(active, Ordering::Relaxed);
+    crate::character_sync::invalidate();
     broadcast_raw("privacy", if active { "true" } else { "false" });
 }
+pub fn privacy_active()->bool {OBS_PRIVACY_ACTIVE.load(Ordering::Relaxed)}
 
 pub fn set_game_active(active: bool, payload_json: &str) {
     OBS_GAME_ACTIVE.store(active, Ordering::Relaxed);
@@ -249,8 +251,10 @@ fn build_state_snapshot_json(app: &AppHandle) -> String {
         "cats": cats,
         "privacy": privacy,
         "gameActive": game_active,
+        "characterState": crate::character_sync::snapshot(),
         "tabletActive": tablet_active,
         "gamepadActive": gamepad_active,
+
     }))
     .unwrap_or_else(|_| "{}".to_string())
 }
@@ -462,6 +466,7 @@ fn write_response(
 
 #[derive(Debug, PartialEq, Eq)]
 enum ObsRouteDecision {
+    Character { route: String, is_head: bool },
     WhaleModel { is_head: bool },
     Events { is_head: bool },
     State { is_head: bool },
@@ -581,6 +586,14 @@ fn parse_and_authorize_obs_request(
     let is_head = method == "HEAD";
     let clean_route = raw_path.split('?').next().unwrap_or("/");
 
+    if clean_route.starts_with("/characters/") {
+        if !has_valid_obs_token(raw_path, header_token.as_deref(), session_token) {
+            write_response(stream, "403 Forbidden", "text/plain; charset=utf-8", "no-store", b"Forbidden");
+            return None;
+        }
+        return Some(ObsRouteDecision::Character { route: clean_route.to_string(), is_head });
+    }
+
     if clean_route == "/obs/models/blue-fat-fish.glb" {
         if !has_valid_obs_token(raw_path, header_token.as_deref(), session_token) {
             write_response(
@@ -593,6 +606,7 @@ fn parse_and_authorize_obs_request(
             return None;
         }
         return Some(ObsRouteDecision::WhaleModel { is_head });
+
     }
 
     if clean_route == "/obs/events" {
@@ -648,6 +662,32 @@ fn handle_connection(
     };
 
     match decision {
+        ObsRouteDecision::Character { route, is_head } => {
+            let parts: Vec<_> = route.trim_start_matches('/').split('/').collect();
+            let response = if parts.len() == 3 && parts[2] == "manifest" {
+                crate::character_selection::active().and_then(|mut value| {
+                    if value["entry"]["id"].as_str() != Some(parts[1]) {
+                        return Err(crate::characters::error("CHARACTER_NOT_FOUND", "Not selected"));
+                    }
+                    if let Some(object) = value.as_object_mut() { object.remove("packagePath"); }
+                    serde_json::to_vec(&value).map(|bytes| (bytes, "application/json"))
+                        .map_err(|e| crate::characters::error("INVALID_MANIFEST", e.to_string()))
+                })
+            } else if parts.len() >= 5 {
+                crate::character_import::asset_bytes(parts[1], parts[2], &parts[3..].join("/"))
+                    .map(|bytes| (bytes, "image/png"))
+            } else { Err(crate::characters::error("UNSAFE_PATH", "Invalid character route")) };
+            let (status, mime, body) = match response {
+                Ok((bytes, mime)) => ("200 OK", mime, bytes),
+                Err(error) => {
+                    let status = if error.code == "STALE_REVISION" { "409 Conflict" } else { "404 Not Found" };
+                    let body = serde_json::json!({"code": error.code, "message": "Character resource unavailable"}).to_string();
+                    (status, "application/json", body.into_bytes())
+                }
+            };
+            write_response_with_headers(&mut stream, status, mime, "no-store", "", body.len(),
+                if is_head { b"" } else { &body });
+        }
         ObsRouteDecision::WhaleModel { is_head } => {
             let bytes = local_whale_bytes(app);
             let status = if bytes.is_some() { "200 OK" } else { "404 Not Found" };
@@ -911,6 +951,30 @@ mod tests {
             "GET /obs/events?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n\r\n"
         ));
         assert_eq!(d7, Some(ObsRouteDecision::Events { is_head: false }));
+
+        // Imported assets use the same session-token gate as snapshots and events.
+        let (denied, response) = probe(&format!(
+            "GET /characters/motion-fixture/manifest HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        ));
+        assert_eq!(denied, None);
+        assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
+        let (manifest, _) = probe(&format!(
+            "GET /characters/motion-fixture/manifest?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        ));
+        assert_eq!(manifest, Some(ObsRouteDecision::Character {
+            route: "/characters/motion-fixture/manifest".into(), is_head: false,
+        }));
+        let (asset, _) = probe(&format!(
+            "HEAD /characters/motion-fixture/revision/assets/idle.png HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Kuro-Obs-Token: {token}\r\n\r\n"
+        ));
+        assert_eq!(asset, Some(ObsRouteDecision::Character {
+            route: "/characters/motion-fixture/revision/assets/idle.png".into(), is_head: true,
+        }));
+        let (cross_origin, _) = probe(&format!(
+            "GET /characters/motion-fixture/manifest?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\n\r\n"
+        ));
+        assert_eq!(cross_origin, None);
+
     }
 
     #[test]

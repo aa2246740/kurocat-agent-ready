@@ -2,8 +2,9 @@ use crate::cats::{
     all_cats, cat_exists, cat_schema_guide, cats_path, delete_custom_cat, patch_custom_cat,
     sanitize_cat_id, upsert_custom_cat, CatSkinConfig,
 };
-use crate::config::{load_settings, save_settings};
+use crate::config::{load_settings, try_save_settings, try_save_cat_settings, set_windows_autostart};
 use serde::{Deserialize, Serialize};
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -1900,7 +1901,8 @@ fn cat_skin_properties_schema() -> Value {
 
 fn tool_definitions() -> Value {
     let skin_props = cat_skin_properties_schema();
-    json!([
+    let mut definitions = json!([
+
         {
             "name": "list_cats",
             "description": "List all available KuroCat skins (built-in cats, 'dafeiyu', and custom cats) and show which skin is currently active on screen.",
@@ -2081,7 +2083,9 @@ fn tool_definitions() -> Value {
                 }
             }
         }
-    ])
+    ]);
+    definitions.as_array_mut().unwrap().extend(crate::character_import::tool_definitions());
+    definitions
 }
 
 fn ok_text(payload: Value) -> Value {
@@ -2105,6 +2109,16 @@ fn execute_tool(
     on_change: &dyn Fn(),
     on_agent_event: &dyn Fn(AgentCompanionEvent),
 ) -> Value {
+    if let Some(result) = crate::character_import::execute_tool(name, args) {
+        return match result {
+            Ok(payload) => {
+                if matches!(name, "import_character_package" | "switch_character" | "set_character_outfit") { on_change(); }
+                ok_text(payload)
+            }
+            Err(error) => json!({"content":[{"type":"text", "text":serde_json::to_string(&error).unwrap_or_default()}], "isError":true}),
+        };
+    }
+
     match name {
         "list_cats" => {
             let settings = load_settings();
@@ -2153,7 +2167,9 @@ fn execute_tool(
                     if activate {
                         let mut s = load_settings();
                         s.cat_breed = saved.id.clone();
-                        save_settings(&s);
+                        if let Err(error)=try_save_cat_settings(&mut s,&["catBreed"]) {
+                            return err_text(&format!("Cat saved, but activation failed: {error}"));
+                        }
                     }
                     on_change();
                     ok_text(json!({
@@ -2181,7 +2197,9 @@ fn execute_tool(
                     if activate {
                         let mut s = load_settings();
                         s.cat_breed = saved.id.clone();
-                        save_settings(&s);
+                        if let Err(error) = try_save_cat_settings(&mut s, &["catBreed"]) {
+                            return err_text(&format!("Cat saved, but activation failed: {error}"));
+                        }
                     }
                     on_change();
                     ok_text(json!({
@@ -2207,7 +2225,7 @@ fn execute_tool(
             }
             let mut s = load_settings();
             s.cat_breed = id.clone();
-            save_settings(&s);
+            if let Err(error)=try_save_cat_settings(&mut s,&["catBreed"]) {return err_text(&error.to_string());}
             on_change();
             ok_text(json!({
                 "status": "switched",
@@ -2225,7 +2243,9 @@ fn execute_tool(
                         let mut s = load_settings();
                         if s.cat_breed == id && !cat_exists(&id) {
                             s.cat_breed = "black".to_string();
-                            save_settings(&s);
+                            if let Err(error)=try_save_settings(&mut s,&["catBreed"]) {
+                                return err_text(&format!("Cat deleted, but fallback settings failed: {error}"));
+                            }
                         }
                         on_change();
                         ok_text(json!({
@@ -2263,9 +2283,11 @@ fn execute_tool(
                 ));
             }
             let mut s = load_settings();
+            let mut fields=Vec::new();
             if let Some(breed) = args.get("catBreed").and_then(|v| v.as_str()) {
                 let clean = sanitize_cat_id(breed);
                 if cat_exists(&clean) {
+                    fields.push("catBreed");
                     s.cat_breed = clean;
                 } else {
                     return err_text(&format!("Unknown catBreed '{}'.", clean));
@@ -2275,15 +2297,18 @@ fn execute_tool(
                 s.lao_wu_handover = b;
             }
             if let Some(scale) = args.get("scale").and_then(|v| v.as_f64()) {
+                fields.push("scale");
                 s.scale = scale.clamp(0.20, 1.50);
             }
             if let Some(opacity) = args.get("opacity").and_then(|v| v.as_f64()) {
                 s.opacity = crate::config::normalize_opacity(opacity);
             }
             if let Some(rm) = args.get("renderMode").and_then(|v| v.as_str()) {
+                fields.push("renderMode");
                 s.render_mode = crate::config::normalize_render_mode(rm);
             }
             if let Some(cc) = args.get("collarColor").and_then(|v| v.as_str()) {
+                fields.push("collarColor");
                 s.collar_color = crate::config::normalize_collar_color(cc);
             }
             let nt_opt = args.get("nameTagText").and_then(|v| v.as_str());
@@ -2311,9 +2336,11 @@ fn execute_tool(
                 }
             }
             if let Some(hm) = args.get("headphoneMode").and_then(|v| v.as_str()) {
+                fields.push("headphoneMode");
                 s.headphone_mode = crate::config::normalize_headphone_mode(hm);
             }
             if let Some(layout) = args.get("keyboardLayout").and_then(|v| v.as_str()) {
+                fields.push("keyboardLayout");
                 s.keyboard_layout = crate::config::normalize_keyboard_layout(layout);
             }
             if let Some(b) = args.get("whiteKeyboard").and_then(|v| v.as_bool()) {
@@ -2323,12 +2350,15 @@ fn execute_tool(
                 s.trackpad_enabled = b;
             }
             if let Some(orient) = args.get("keyboardOrientation").and_then(|v| v.as_str()) {
+                fields.push("keyboardOrientation");
                 s.keyboard_orientation = crate::config::normalize_keyboard_orientation(orient);
             }
             if let Some(mode) = args.get("tailKeyMode").and_then(|v| v.as_str()) {
+                fields.push("tailKeyMode");
                 s.tail_key_mode = crate::config::normalize_tail_key_mode(mode);
             }
             if let Some(arr) = args.get("tailKeyIds").and_then(|v| v.as_array()) {
+                fields.push("tailKeyIds");
                 let raw: Vec<String> = arr
                     .iter()
                     .filter_map(|v| v.as_str().map(|s| s.to_string()))
@@ -2336,9 +2366,11 @@ fn execute_tool(
                 s.tail_key_ids = crate::config::normalize_tail_key_ids(&raw);
             }
             if let Some(b) = args.get("showKeyBubbles").and_then(|v| v.as_bool()) {
+                fields.push("showKeyBubbles");
                 s.show_key_bubbles = b;
             }
             if let Some(b) = args.get("soundEnabled").and_then(|v| v.as_bool()) {
+                fields.push("soundEnabled");
                 s.sound_enabled = b;
             }
             if let Some(b) = args.get("idlePurrEnabled").and_then(|v| v.as_bool()) {
@@ -2354,12 +2386,14 @@ fn execute_tool(
                 s.sound_muted = b;
             }
             if let Some(b) = args.get("alwaysOnTop").and_then(|v| v.as_bool()) {
+                fields.push("alwaysOnTop");
                 s.always_on_top = b;
             }
             if let Some(b) = args.get("yieldOnFullscreen").and_then(|v| v.as_bool()) {
                 s.yield_on_fullscreen = b;
             }
             if let Some(b) = args.get("clickThroughLocked").and_then(|v| v.as_bool()) {
+                fields.push("clickThroughLocked");
                 s.click_through_locked = b;
             }
             if let Some(b) = args.get("expressionHotkeys").and_then(|v| v.as_bool()) {
@@ -2389,7 +2423,26 @@ fn execute_tool(
             if let Some(b) = args.get("liveHidePet").and_then(|v| v.as_bool()) {
                 s.live_hide_pet = s.live_capture_enabled && b;
             }
-            save_settings(&s);
+            if let Some(b) = args.get("autostart").and_then(|v| v.as_bool()) {
+                if set_windows_autostart(b).is_ok() {
+                    fields.push("autostart");
+                    s.autostart = b;
+                }
+            }
+            let known = serde_json::to_value(&s).unwrap_or_default();
+            for field in args.as_object().into_iter().flat_map(|object| object.keys()) {
+                if known.get(field).is_some() && !matches!(field.as_str(),
+                    "activeCharacterId" | "characterOutfits" | "autostart" | "catBreed") {
+                    fields.push(field.as_str());
+                }
+            }
+            if args.get("liveCaptureEnabled").and_then(Value::as_bool) == Some(false) {
+                fields.push("liveHidePet");
+            }
+            let saved=if fields.contains(&"catBreed") {try_save_cat_settings(&mut s,&fields)}
+                else {try_save_settings(&mut s,&fields)};
+            if let Err(error)=saved {return err_text(&error.to_string());}
+
             on_change();
             ok_text(serde_json::to_value(&s).unwrap_or(json!({})))
         }
@@ -2461,7 +2514,8 @@ pub fn handle_jsonrpc(
                     "name": SERVER_NAME,
                     "version": SERVER_VERSION
                 },
-                "instructions": "Use get_cat_schema to inspect the custom cat skin format (including faceShape, jawSquareness, earShape, eyeSquint, and spots[]), upsert_cat or patch_cat to customize the live desktop pet in 2D & 3D, and set_agent_status / trigger_action to animate the pet as a real-time AI coding companion."
+                "instructions": "For cat skins, use get_cat_schema then upsert_cat (activate: true selects the cat). For custom people, call get_character_schema first, prepare real aligned local PNGs and a complete character manifest with motion, personality and assetNotice; validate_character_package then import_character_package. Keep multiple outfits under one character ID. Read get_character_package before edits and preserve the complete manifest when updating with replace: true. Report importing and activation separately; neither alone proves visual runtime validation.".replace("For cat skins, use get_cat_schema then upsert_cat", "For AI companion animation use set_agent_status / trigger_action. For cat skins, use get_cat_schema then upsert_cat or patch_cat")
+
             }))
         }
         "ping" => Ok(json!({})),
@@ -2692,6 +2746,7 @@ fn handle_http_conn(
         Ok(Some(line)) if !line.trim().is_empty() => line,
         _ => return,
     };
+
     let parts: Vec<&str> = request_line.trim().split_whitespace().collect();
     if parts.len() < 2 {
         return;
@@ -2732,6 +2787,7 @@ fn handle_http_conn(
             }
             Err(_) => return,
         };
+
         let trimmed = header.trim();
         if trimmed.is_empty() {
             break;
@@ -2739,6 +2795,7 @@ fn handle_http_conn(
         header_count += 1;
         if let Some((k, v)) = trimmed.split_once(':') {
             let val = v.trim();
+
             if k.eq_ignore_ascii_case("content-length") {
                 content_length = val.parse().unwrap_or(0);
             } else if k.eq_ignore_ascii_case("transfer-encoding")
@@ -2966,6 +3023,7 @@ fn handle_http_conn(
             }
         };
 
+        // All MCP tools already passed the upstream native-loopback header policy above.
         if let Some(arr) = parsed.as_array() {
             let mut responses = Vec::new();
             for item in arr {

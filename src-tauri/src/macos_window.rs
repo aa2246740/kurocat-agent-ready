@@ -1062,7 +1062,7 @@ pub fn restore_pinned_position(app: &AppHandle) {
         s.y = Some(py);
         s.mac_origin_x = Some(mx);
         s.mac_origin_y = Some(my);
-        save_settings(&s);
+        save_settings(&mut s, &["x", "y", "macOriginX", "macOriginY"]);
     }
 }
 
@@ -1137,7 +1137,10 @@ fn apply_display_selection_on_main(app: &AppHandle, preferred: Option<String>) {
             settings.mac_origin_x = Some(mx);
             settings.mac_origin_y = Some(my);
         }
-        save_settings(&settings);
+        save_settings(&mut settings, if position.is_some() {
+            &["displayId", "x", "y", "macOriginX", "macOriginY"]
+        } else { &["displayId", "macOriginX", "macOriginY"] });
+
         settings.clone()
     };
     let _ = refresh_menu(app);

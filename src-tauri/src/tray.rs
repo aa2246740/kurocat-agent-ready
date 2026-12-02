@@ -14,6 +14,9 @@ use tauri::{AppHandle, Emitter, Listener, Manager, Wry};
 
 #[derive(Clone)]
 struct TrayCheckHandles {
+    character_menu: Submenu<Wry>,
+    tail_menu: Submenu<Wry>,
+    scale_menu: Submenu<Wry>,
     feed_treat: MenuItem<Wry>,
     pause_guard: CheckMenuItem<Wry>,
     click_through: CheckMenuItem<Wry>,
@@ -87,6 +90,52 @@ fn default_tray_tooltip(lang: &str) -> String {
         }
     }
     t(lang, "tray.tooltip")
+}
+
+fn refresh_character_menu(app: &AppHandle, menu: &Submenu<tauri::Wry>) -> tauri::Result<()> {
+    while menu.remove_at(0)?.is_some() {}
+    let settings=app.state::<AppState>().settings.lock().unwrap().clone();
+    if let Ok(registry) = crate::characters::load_registry() {
+        for entry in registry.characters.values() {
+            let label=if registry.characters.values().filter(|other|other.name==entry.name).count()>1 {
+                format!("{} ({})",entry.name,entry.id)
+            }else{entry.name.clone()};
+            for outfit in &entry.playable_outfits {
+                let active=settings.active_character_id.as_deref()==Some(entry.id.as_str())
+                    &&settings.character_outfits.get(&entry.id)==Some(outfit);
+                let item = CheckMenuItem::with_id(app, format!("character:{}:{}", entry.id, outfit),
+                    format!("{} · {}", label, outfit), true, active, None::<&str>)?;
+                menu.append(&item)?;
+            }
+        }
+    }
+    if menu.items()?.is_empty() {
+        menu.append(&MenuItem::with_id(app,"character-empty","尚无可播放的人物包",false,None::<&str>)?)?;
+    }
+    Ok(())
+}
+
+// Presets are exact quarter steps, representable without floating-point rounding.
+// A custom value near a preset must still leave every preset unchecked.
+fn scale_is_selected(scale: f64, preset: f64) -> bool {
+    scale == preset
+}
+
+fn character_item_is_selected(item_id: &str, settings: &AppSettings) -> bool {
+    let Some((id, outfit)) = item_id.strip_prefix("character:").and_then(|choice| choice.split_once(':')) else {
+        return false;
+    };
+    settings.active_character_id.as_deref() == Some(id)
+        && settings.character_outfits.get(id).is_some_and(|selected| selected == outfit)
+}
+
+fn sync_character_checks(menu: &Submenu<tauri::Wry>, settings: &AppSettings) -> tauri::Result<()> {
+    for item in menu.items()? {
+        if let Some(item) = item.as_check_menuitem() {
+            item.set_checked(character_item_is_selected(item.id().as_ref(), settings))?;
+        }
+    }
+    Ok(())
 }
 
 fn format_tray_breed_label(lang: &str, cat: &CatSkinConfig) -> String {
@@ -227,6 +276,9 @@ pub fn sync_checkmarks(s: &AppSettings) {
         .ok()
         .and_then(|guard| guard.clone());
     if let Some(h) = handles {
+        let _ = sync_character_checks(&h.character_menu, s);
+        let _ = h.tail_menu.set_enabled(s.active_character_id.is_none());
+        let _ = h.scale_menu.set_text(format!("{}（{:.0}%）", t(&s.language, "tray.scale_menu"), s.scale * 100.0));
         let _ = h.feed_treat.set_enabled(s.cat_breed != "dafeiyu");
         let _ = h.click_through.set_checked(s.click_through_locked);
         let _ = h.key_bubbles.set_checked(s.show_key_bubbles);
@@ -261,14 +313,14 @@ pub fn sync_checkmarks(s: &AppSettings) {
             .set_checked(s.live_capture_enabled && s.live_hide_pet);
         let _ = h.mcp_toggle.set_checked(s.mcp_enabled);
         for (id, item) in &h.breed_items {
-            let _ = item.set_checked(id == &s.cat_breed);
+            let _ = item.set_checked(s.active_character_id.is_none() && id == &s.cat_breed);
         }
-        let _ = h.scale_25.set_checked((s.scale - 0.25).abs() < 0.015);
-        let _ = h.scale_50.set_checked((s.scale - 0.50).abs() < 0.015);
-        let _ = h.scale_75.set_checked((s.scale - 0.75).abs() < 0.015);
-        let _ = h.scale_100.set_checked((s.scale - 1.00).abs() < 0.015);
-        let _ = h.scale_125.set_checked((s.scale - 1.25).abs() < 0.015);
-        let _ = h.scale_150.set_checked((s.scale - 1.50).abs() < 0.015);
+        let _ = h.scale_25.set_checked(scale_is_selected(s.scale, 0.25));
+        let _ = h.scale_50.set_checked(scale_is_selected(s.scale, 0.50));
+        let _ = h.scale_75.set_checked(scale_is_selected(s.scale, 0.75));
+        let _ = h.scale_100.set_checked(scale_is_selected(s.scale, 1.00));
+        let _ = h.scale_125.set_checked(scale_is_selected(s.scale, 1.25));
+        let _ = h.scale_150.set_checked(scale_is_selected(s.scale, 1.50));
         let _ = h.kb_65.set_checked(s.keyboard_layout == "65");
         let _ = h.kb_98.set_checked(s.keyboard_layout == "98");
         let _ = h.kb_108.set_checked(s.keyboard_layout == "108");
@@ -282,10 +334,10 @@ pub fn sync_checkmarks(s: &AppSettings) {
         }
         let _ = h.kb_cat.set_checked(s.keyboard_orientation != "viewer");
         let _ = h.kb_viewer.set_checked(s.keyboard_orientation == "viewer");
-        let _ = h.tail_smart.set_checked(s.tail_key_mode == "smart");
-        let _ = h.tail_custom.set_checked(s.tail_key_mode == "custom");
-        let _ = h.tail_edge.set_checked(s.tail_key_mode == "edge");
-        let _ = h.tail_off.set_checked(s.tail_key_mode == "off");
+        let _ = h.tail_smart.set_checked(s.active_character_id.is_none() && s.tail_key_mode == "smart");
+        let _ = h.tail_custom.set_checked(s.active_character_id.is_none() && s.tail_key_mode == "custom");
+        let _ = h.tail_edge.set_checked(s.active_character_id.is_none() && s.tail_key_mode == "edge");
+        let _ = h.tail_off.set_checked(s.active_character_id.is_none() && s.tail_key_mode == "off");
         let _ = h.fps_30.set_checked(s.fps_cap == 30);
         let _ = h.fps_60.set_checked(s.fps_cap != 30);
         let _ = h.lang_auto.set_checked(s.language == "auto");
@@ -546,14 +598,14 @@ fn build_tray_menu(
         ],
     )?;
 
-    let (breed_menu, breed_items) = build_breed_submenu(app, lang, &initial.cat_breed)?;
+    let (breed_menu, breed_items) = build_breed_submenu(app, lang, if initial.active_character_id.is_none() { &initial.cat_breed } else { "" })?;
 
-    let scale_25 = CheckMenuItem::with_id(app, "scale_25", t(lang, "tray.scale_25"), true, (initial.scale - 0.25).abs() < 0.015, None::<&str>)?;
-    let scale_50 = CheckMenuItem::with_id(app, "scale_50", t(lang, "tray.scale_50"), true, (initial.scale - 0.50).abs() < 0.015, None::<&str>)?;
-    let scale_75 = CheckMenuItem::with_id(app, "scale_75", t(lang, "tray.scale_75"), true, (initial.scale - 0.75).abs() < 0.015, None::<&str>)?;
-    let scale_100 = CheckMenuItem::with_id(app, "scale_100", t(lang, "tray.scale_100"), true, (initial.scale - 1.00).abs() < 0.015, None::<&str>)?;
-    let scale_125 = CheckMenuItem::with_id(app, "scale_125", t(lang, "tray.scale_125"), true, (initial.scale - 1.25).abs() < 0.015, None::<&str>)?;
-    let scale_150 = CheckMenuItem::with_id(app, "scale_150", t(lang, "tray.scale_150"), true, (initial.scale - 1.50).abs() < 0.015, None::<&str>)?;
+    let scale_25 = CheckMenuItem::with_id(app, "scale_25", t(lang, "tray.scale_25"), true, scale_is_selected(initial.scale, 0.25), None::<&str>)?;
+    let scale_50 = CheckMenuItem::with_id(app, "scale_50", t(lang, "tray.scale_50"), true, scale_is_selected(initial.scale, 0.50), None::<&str>)?;
+    let scale_75 = CheckMenuItem::with_id(app, "scale_75", t(lang, "tray.scale_75"), true, scale_is_selected(initial.scale, 0.75), None::<&str>)?;
+    let scale_100 = CheckMenuItem::with_id(app, "scale_100", t(lang, "tray.scale_100"), true, scale_is_selected(initial.scale, 1.00), None::<&str>)?;
+    let scale_125 = CheckMenuItem::with_id(app, "scale_125", t(lang, "tray.scale_125"), true, scale_is_selected(initial.scale, 1.25), None::<&str>)?;
+    let scale_150 = CheckMenuItem::with_id(app, "scale_150", t(lang, "tray.scale_150"), true, scale_is_selected(initial.scale, 1.50), None::<&str>)?;
     let scale_menu = Submenu::with_items(
         app,
         t(lang, "tray.scale_menu"),
@@ -790,6 +842,9 @@ fn build_tray_menu(
         ],
     )?;
 
+    let character_menu = Submenu::with_id(app, "character-menu", "导入人物 · 2D", true)?;
+    refresh_character_menu(app, &character_menu)?;
+    tail_menu.set_enabled(initial.active_character_id.is_none())?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
 
@@ -805,6 +860,7 @@ fn build_tray_menu(
             &restart_as_admin,
             &sep1,
             &breed_menu,
+            &character_menu,
             &appearance_menu,
             &obs_menu,
             &system_menu,
@@ -825,6 +881,7 @@ fn build_tray_menu(
             &pause_guard,
             &sep1,
             &breed_menu,
+            &character_menu,
             &appearance_menu,
             &obs_menu,
             &system_menu,
@@ -835,6 +892,9 @@ fn build_tray_menu(
     )?;
 
     let handles = TrayCheckHandles {
+        character_menu,
+        tail_menu,
+        scale_menu,
         feed_treat,
         pause_guard,
         click_through,
@@ -1037,7 +1097,7 @@ fn apply_language_and_save(app: &AppHandle, raw_lang: &str) {
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.language = crate::config::normalize_language(raw_lang);
-        crate::config::save_settings(&s);
+        crate::config::save_settings(&mut s, &["language"]);
         s.clone()
     };
     refresh_tray_menu(app);
@@ -1049,7 +1109,7 @@ fn apply_fps_cap_and_save(app: &AppHandle, cap: u16) {
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.fps_cap = crate::config::normalize_fps_cap(cap);
-        crate::config::save_settings(&s);
+        crate::config::save_settings(&mut s, &["fpsCap"]);
         s.clone()
     };
     sync_checkmarks(&updated);
@@ -1098,6 +1158,12 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
 
     builder
         .on_tray_icon_event(move |tray, event| {
+            if matches!(&event, TrayIconEvent::Click { .. }) {
+                let handles = active_handles().lock().ok().and_then(|guard| guard.clone());
+                if let Some(handles) = handles {
+                    let _ = refresh_character_menu(tray.app_handle(), &handles.character_menu);
+                }
+            }
             #[cfg(target_os = "macos")]
             match event {
                 TrayIconEvent::Click {
@@ -1143,8 +1209,8 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                                     None
                                 }
                             };
-                            if let Some(updated) = updated {
-                                crate::config::save_settings(&updated);
+                            if let Some(mut updated) = updated {
+                                crate::config::save_settings(&mut updated, &["obsHidePet", "liveHidePet"]);
                                 sync_checkmarks(&updated);
                                 let _ = app.emit("kuro-settings", updated);
                             }
@@ -1171,6 +1237,32 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         .on_menu_event(move |app, event| {
             let state = app.state::<AppState>();
             let id = event.id().as_ref();
+            if let Some(choice) = id.strip_prefix("character:") {
+                if let Some((id, outfit)) = choice.split_once(':') {
+                    match crate::character_selection::choose(id, Some(outfit), true) {
+                        Ok(_) => {
+                            crate::reload_and_emit_all(app);
+                            let _ = app.emit("kuro-character-selection-error", "");
+                            if let Some(tray) = app.tray_by_id("kuro-tray") {
+                                let settings = state.settings.lock().unwrap().clone();
+                                let _ = tray.set_tooltip(Some(default_tray_tooltip(&settings.language)));
+                            }
+                        }
+                        Err(error) => {
+                            let message = format!("人物切换失败（{}）：{}；保留原选择，请重试或重新导入。", error.code, error.message);
+                            eprintln!("{message}");
+                            let _ = app.emit("kuro-character-selection-error", &message);
+                            if let Some(tray) = app.tray_by_id("kuro-tray") {
+                                let _ = tray.set_tooltip(Some(&message));
+                            }
+                        }
+                    }
+                }
+                let settings = state.settings.lock().unwrap().clone();
+                sync_checkmarks(&settings);
+                return;
+            }
+
             if let Some(breed_id) = id.strip_prefix("breed_id:") {
                 apply_breed_and_save(app, breed_id);
                 return;
@@ -1202,8 +1294,8 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                                     None
                                 }
                             };
-                            if let Some(updated) = updated {
-                                crate::config::save_settings(&updated);
+                            if let Some(mut updated) = updated {
+                                crate::config::save_settings(&mut updated, &["obsHidePet", "liveHidePet"]);
                                 sync_checkmarks(&updated);
                                 let _ = app.emit("kuro-settings", updated);
                             }
@@ -1224,7 +1316,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     let updated = {
                         let mut s = state.settings.lock().unwrap();
                         s.click_through_locked = !s.click_through_locked;
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["clickThroughLocked"]);
                         s.clone()
                     };
                     sync_checkmarks(&updated);
@@ -1234,7 +1326,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     let updated = {
                         let mut s = state.settings.lock().unwrap();
                         s.show_key_bubbles = !s.show_key_bubbles;
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["showKeyBubbles"]);
                         s.clone()
                     };
                     sync_checkmarks(&updated);
@@ -1244,7 +1336,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     let updated = {
                         let mut s = state.settings.lock().unwrap();
                         s.privacy_password_guard = !s.privacy_password_guard;
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["privacyPasswordGuard"]);
                         s.clone()
                     };
                     sync_checkmarks(&updated);
@@ -1254,7 +1346,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     let updated = {
                         let mut s = state.settings.lock().unwrap();
                         s.sound_enabled = !s.sound_enabled;
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["soundEnabled"]);
                         s.clone()
                     };
                     sync_checkmarks(&updated);
@@ -1264,7 +1356,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     let updated = {
                         let mut s = state.settings.lock().unwrap();
                         s.idle_purr_enabled = !s.idle_purr_enabled;
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["idlePurrEnabled"]);
                         s.clone()
                     };
                     sync_checkmarks(&updated);
@@ -1274,7 +1366,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     let updated = {
                         let mut s = state.settings.lock().unwrap();
                         s.typing_sound_enabled = !s.typing_sound_enabled;
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["typingSoundEnabled"]);
                         s.clone()
                     };
                     sync_checkmarks(&updated);
@@ -1292,7 +1384,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         } else {
                             s.sound_muted = true;
                         }
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["soundMuted", "soundVolume"]);
                         s.clone()
                     };
                     sync_checkmarks(&updated);
@@ -1309,7 +1401,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         let mut s = state.settings.lock().unwrap();
                         s.sound_volume = next_vol;
                         s.sound_muted = false;
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["soundVolume", "soundMuted"]);
                         s.clone()
                     };
                     sync_checkmarks(&updated);
@@ -1320,7 +1412,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         let mut s = state.settings.lock().unwrap();
                         s.always_on_top = !s.always_on_top;
                         let on_top = s.always_on_top;
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["alwaysOnTop"]);
                         (on_top, s.clone())
                     };
                     sync_checkmarks(&updated);
@@ -1332,7 +1424,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         let mut s = state.settings.lock().unwrap();
                         s.yield_on_fullscreen = !s.yield_on_fullscreen;
                         let on_top = s.always_on_top;
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["yieldOnFullscreen"]);
                         (on_top, s.clone())
                     };
                     sync_checkmarks(&updated);
@@ -1374,7 +1466,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         if s.obs_port == 0 {
                             s.obs_port = 27421;
                         }
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["obsEnabled", "obsHidePet", "obsPort"]);
                         (s.obs_enabled, s.obs_port, s.clone())
                     };
                     crate::obs::sync_obs_server(app, enabled, port);
@@ -1398,7 +1490,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                             s.obs_port = 27421;
                         }
                         s.obs_hide_pet = next_hide;
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["obsEnabled", "obsPort", "obsHidePet"]);
                         (s.obs_port, s.clone())
                     };
                     crate::obs::sync_obs_server(app, updated.obs_enabled, port);
@@ -1417,7 +1509,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         let changed = !s.obs_enabled;
                         if changed {
                             s.obs_enabled = true;
-                            crate::config::save_settings(&s);
+                            crate::config::save_settings(&mut s, &["obsPort", "obsEnabled"]);
                         }
                         (s.obs_port, changed, s.clone())
                     };
@@ -1436,7 +1528,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         if !s.live_capture_enabled {
                             s.live_hide_pet = false;
                         }
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["liveCaptureEnabled", "liveHidePet"]);
                         (prev_hide, s.clone())
                     };
                     crate::sync_live_capture_window(
@@ -1462,7 +1554,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                             s.live_capture_enabled = true;
                         }
                         s.live_hide_pet = next_hide;
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["liveCaptureEnabled", "liveHidePet"]);
                         (was_enabled, s.clone())
                     };
                     if updated.live_capture_enabled != was_enabled
@@ -1489,7 +1581,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         state
                             .mcp_enabled
                             .store(enabled, std::sync::atomic::Ordering::Relaxed);
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, &["mcpEnabled"]);
                         s.clone()
                     };
                     sync_checkmarks(&updated);
@@ -1513,7 +1605,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                             "finish_black" | "finish_white" => s.white_keyboard = id == "finish_white",
                             _ => s.trackpad_enabled = id == "device_pad",
                         }
-                        crate::config::save_settings(&s);
+                        crate::config::save_settings(&mut s, if matches!(id, "finish_black" | "finish_white") { &["whiteKeyboard"] } else { &["trackpadEnabled"] });
                         s.clone()
                     };
                     sync_checkmarks(&updated);
@@ -1626,4 +1718,39 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         .build(app)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod character_menu_tests {
+    use super::*;
+
+    #[test]
+    fn scale_checks_require_an_exact_preset() {
+        let presets = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5];
+        for selected in presets {
+            let checked: Vec<_> = presets.into_iter().filter(|preset| scale_is_selected(selected, *preset)).collect();
+            assert_eq!(checked, vec![selected]);
+        }
+        for custom in [0.2, 0.76, 0.749999, 0.750001, 1.000001, f64::NAN] {
+            assert!(presets.into_iter().all(|preset| !scale_is_selected(custom, preset)));
+        }
+    }
+
+    #[test]
+    fn character_checks_follow_identity_outfit_and_legacy_exit() {
+        let mut settings = AppSettings::default();
+        settings.character_outfits.insert("motion-fixture".into(), "primary".into());
+        settings.character_outfits.insert("native-race".into(), "alternate".into());
+        let choices = ["character:motion-fixture:primary", "character:motion-fixture:alternate", "character:native-race:alternate"];
+        let checked = |settings: &AppSettings| choices.into_iter().filter(|id| character_item_is_selected(id, settings)).collect::<Vec<_>>();
+        assert!(checked(&settings).is_empty());
+        settings.active_character_id = Some("motion-fixture".into());
+        assert_eq!(checked(&settings), vec![choices[0]]);
+        settings.character_outfits.insert("motion-fixture".into(), "alternate".into());
+        assert_eq!(checked(&settings), vec![choices[1]]);
+        settings.active_character_id = Some("native-race".into());
+        assert_eq!(checked(&settings), vec![choices[2]]);
+        settings.active_character_id = None;
+        assert!(checked(&settings).is_empty());
+    }
 }

@@ -1,3 +1,4 @@
+import { installCharacterMenu } from './characterMenu';
 import './style.css';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
@@ -27,6 +28,8 @@ import {
 } from './i18n';
 
 interface AppSettings {
+  activeCharacterId?: string | null;
+  characterOutfits?: Record<string,string>;
   x: number | null;
   y: number | null;
   displayId?: string | null;
@@ -560,7 +563,7 @@ function renderBreedPills(): void {
 
     const accent = cat.accentColor || (cat.id === 'ragdoll' ? '#7ac7ff' : '#c8f538');
     btn.style.setProperty('--pill-accent', accent);
-    const isActive = cat.id === settings.catBreed;
+    const isActive = !settings.activeCharacterId && cat.id === settings.catBreed;
     btn.classList.toggle('active', isActive);
     if (isActive) activeBtn = btn;
     breedPillsEl.appendChild(btn);
@@ -858,10 +861,10 @@ function syncUI(): void {
     btn.classList.toggle('active', btn.dataset.tailmode === tailMode);
   });
   if (tailModeBadgeEl) {
-    tailModeBadgeEl.textContent = t(`menu.tail_badge_${tailMode}`);
+    tailModeBadgeEl.textContent = settings.activeCharacterId ? '由人物包控制' : t(`menu.tail_badge_${tailMode}`);
   }
   if (tailKeysCountEl) {
-    tailKeysCountEl.textContent = t('menu.tail_keys_count', { count: tailIds.length });
+    tailKeysCountEl.textContent = settings.activeCharacterId ? '人物配置' : t('menu.tail_keys_count', { count: tailIds.length });
   }
   if (btnOpenTailPickerEl) {
     btnOpenTailPickerEl.classList.toggle('hidden', tailMode !== 'custom');
@@ -886,7 +889,7 @@ function syncUI(): void {
   const activeCat = catList.find((c) => c.id === settings.catBreed) ?? catList[0];
   renderBreedPills();
 
-  const renderMode = settings.renderMode === '2d' ? '2d' : '3d';
+  const renderMode = settings.activeCharacterId || settings.renderMode === '2d' ? '2d' : '3d';
   const collarColor =
     settings.collarColor === 'red' ||
     settings.collarColor === 'blue' ||
@@ -903,7 +906,7 @@ function syncUI(): void {
     btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
   });
 
-  const isDafeiyu = settings.catBreed === 'dafeiyu';
+  const isDafeiyu = !!settings.activeCharacterId || settings.catBreed === 'dafeiyu';
   const curBreedId = (settings.catBreed || 'black').trim();
   const activeTagEntry: CatNameTagEntry = resolveCatNameTagEntry(
     curBreedId,
@@ -992,7 +995,7 @@ function syncUI(): void {
   }
 
   const headerEl = document.getElementById('menu-header');
-  if (headerEl && activeCat) {
+  if (headerEl && activeCat && !settings.activeCharacterId) {
     headerEl.textContent = formatHeaderCatName(activeCat);
     headerEl.style.color = activeCat.accentColor || '#c8f538';
   }
@@ -1003,16 +1006,23 @@ function syncUI(): void {
 }
 
 async function applySettingsPatch(patch: Partial<AppSettings>): Promise<void> {
+  const previous = settings;
   const seq = ++settingsPatchSeq;
   settings = { ...settings, ...patch };
   syncUI();
   try {
-    const updated = await invoke<AppSettings>('update_settings', { patch: settings });
+    const updated = await invoke<AppSettings>('update_settings', { patch });
     if (seq !== settingsPatchSeq) return;
     settings = updated;
     syncUI();
   } catch (err) {
-    console.error('Failed to update settings:', err);
+    if (seq !== settingsPatchSeq) return;
+    const restored = await invoke<AppSettings>('get_settings').catch(() => previous);
+    if (seq !== settingsPatchSeq) return;
+    settings = restored;
+    const status = document.querySelector('.character-menu-status');
+    if (status) status.textContent = String(err);
+    syncUI();
   }
 }
 
@@ -1183,6 +1193,7 @@ async function triggerManualUpdateCheck(): Promise<void> {
 }
 
 async function bootstrap(): Promise<void> {
+  installCharacterMenu(invoke, (event, handler) => listen(event, handler));
   if (!isWindowsPlatform()) {
     const shortcutBtn = document.getElementById('btn-desktop-shortcut');
     if (shortcutBtn) shortcutBtn.classList.add('hidden');

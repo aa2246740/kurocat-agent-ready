@@ -21,3 +21,9 @@ android/app/src/main/assets/web/
 *.keystore
 *.apk
 *.aab
+/tmp/
+/character-packs/
+
+# Local character artwork and reference deliveries are never part of source updates.
+/design-archive/
+/outputs/

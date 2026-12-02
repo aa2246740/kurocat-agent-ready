@@ -675,3 +675,6 @@ html.win7-ulw-mode .treat-hud-pill {
   }
 }
 
+
+.character-load-status { position:fixed; top:4px; left:4px; right:4px; z-index:9999; font-size:12px; color:#fff; background:#752b2b; border-radius:6px; pointer-events:none; }
+.character-load-status:empty { display:none; }

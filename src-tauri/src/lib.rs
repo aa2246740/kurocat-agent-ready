@@ -2,6 +2,12 @@
 
 mod bubble_headroom;
 mod cats;
+mod characters;
+mod character_selection;
+mod character_sync;
+mod motion2d;
+mod motion2d_types;
+mod character_import;
 mod companion_hooks;
 mod config;
 mod game_detect;
@@ -827,7 +833,7 @@ pub fn set_pet_visible(app: &AppHandle, visible: bool) {
                     s.y = Some(py);
                     s.mac_origin_x = Some(mx);
                     s.mac_origin_y = Some(my);
-                    save_settings(&s);
+                    save_settings(&mut s, &["x", "y", "macOriginX", "macOriginY"]);
                 }
                 update_macos_window_visible_cache(true);
                 macos_keep_open_menu_above_pet(app);
@@ -854,7 +860,7 @@ pub fn set_pet_visible(app: &AppHandle, visible: bool) {
                 let mut settings = state.settings.lock().unwrap();
                 settings.x = Some(px + ins.left);
                 settings.y = Some(py + ins.top);
-                save_settings(&settings);
+                save_settings(&mut settings, &["x", "y"]);
             }
             let _ = win.hide();
             #[cfg(target_os = "macos")]
@@ -1043,7 +1049,7 @@ pub fn sync_live_capture_window(app: &AppHandle, enabled: bool, layout: &str) {
                     if s.live_capture_enabled || s.live_hide_pet {
                         s.live_capture_enabled = false;
                         s.live_hide_pet = false;
-                        save_settings(&s);
+                        save_settings(&mut s, &["liveCaptureEnabled", "liveHidePet"]);
                         Some(s.clone())
                     } else {
                         None
@@ -1071,7 +1077,7 @@ async fn close_live_capture_window(app: AppHandle) {
         let mut s = state.settings.lock().unwrap();
         s.live_capture_enabled = false;
         s.live_hide_pet = false;
-        save_settings(&s);
+        save_settings(&mut s, &["liveCaptureEnabled", "liveHidePet"]);
         s.clone()
     };
     if !should_hide_desktop_pet(&updated) && !state.paused_guard.load(Ordering::Relaxed) {
@@ -1094,6 +1100,7 @@ pub fn run_hook_cli(args: &[String]) {
 
 pub struct AppState {
     pub settings: Arc<Mutex<AppSettings>>,
+    character_layouts: Arc<Mutex<Option<(String, motion2d_types::Layouts)>>>,
     pub menu_open: Arc<AtomicBool>,
     pub menu_anchor_tray: Arc<AtomicBool>,
     tail_picker_bounds: Arc<Mutex<Option<TailPickerBounds>>>,
@@ -1375,6 +1382,36 @@ fn get_settings(state: State<'_, AppState>) -> AppSettings {
 }
 
 #[tauri::command]
+fn character_sync_epoch(window:tauri::WebviewWindow,restart:bool)->Result<String,String> {
+    if window.label()!="main"{return Err("Character publisher must be the desktop window".into());}
+    Ok(character_sync::epoch(restart))
+}
+#[tauri::command]
+fn publish_character_state(window:tauri::WebviewWindow,app:AppHandle,frame:character_sync::Frame)->Result<bool,String> {
+    if window.label()!="main"{return Err("Character publisher must be the desktop window".into());}
+    character_sync::publish(&app,frame)
+}
+#[tauri::command]
+async fn get_active_character() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(character_selection::active).await.map_err(|e|e.to_string())?
+        .map_err(|e|e.message)
+}
+#[tauri::command]
+fn get_character_list() -> Result<serde_json::Value, String> { characters::list_characters().map_err(|e| e.message) }
+#[tauri::command]
+async fn get_character_asset(id: String, revision: String, asset: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || character_import::asset_bytes(&id, &revision, &asset)).await
+        .map_err(|e| e.to_string())?.map(tauri::ipc::Response::new)
+        .map_err(|e| serde_json::to_string(&e).unwrap_or(e.message))
+}
+#[tauri::command]
+fn switch_character(app: AppHandle, id: String, outfit_id: Option<String>) -> Result<serde_json::Value, String> {
+    let result = character_selection::choose(&id, outfit_id.as_deref(), true).map_err(|e| e.message)?;
+    reload_and_emit_all(&app);
+    let _ = app.emit("kuro-character-selection-error", "");
+    Ok(result)
+}
+#[tauri::command]
 fn get_cats() -> Vec<CatSkinConfig> {
     all_cats()
 }
@@ -1404,13 +1441,21 @@ fn get_mcp_config() -> String {
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| "KuroCat.exe".to_string());
+    // A client may start stdio from another environment or working directory.
+    // Pin the same data-root input used by config::app_data_dir; export no other variables.
+    let data_key=if cfg!(windows){"APPDATA"}else{"HOME"};
+    let data_root=std::path::PathBuf::from(std::env::var(data_key).unwrap_or_else(|_|".".into()));
+    let data_root=std::path::absolute(&data_root).unwrap_or(data_root);
+    let mut data_env=serde_json::Map::new();
+    data_env.insert(data_key.into(),serde_json::json!(data_root.to_string_lossy()));
     // Pure, conflict-free Stdio MCP config (compatible with Antigravity, Claude Desktop/Code,
     // Cursor, Codex, WorkBuddy, Windsurf, Trae; HTTP Streamable endpoint is also live on /mcp).
     serde_json::to_string_pretty(&serde_json::json!({
         "mcpServers": {
             "kurocat": {
                 "command": exe,
-                "args": ["--mcp"]
+                "args": ["--mcp"],
+                "env": data_env
             }
         }
     }))
@@ -1652,9 +1697,17 @@ fn should_cancel_handover_stage_on_settings_change(
 }
 
 #[tauri::command]
-async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSettings, String> {
+async fn update_settings(app: AppHandle, patch: serde_json::Value) -> Result<AppSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        let object = patch.as_object().ok_or("Expected a settings object")?;
+        let explicit_breed = object.contains_key("catBreed");
+        let mut merged = serde_json::to_value(load_settings()).map_err(|e| e.to_string())?;
+        for (key, value) in object {
+            if !matches!(key.as_str(), "activeCharacterId" | "characterOutfits") { merged[key] = value.clone(); }
+        }
+        let mut patch: AppSettings = serde_json::from_value(merged).map_err(|e| e.to_string())?;
+        config::project_character_selection(&mut patch);
         patch.scale = patch.scale.clamp(0.20, 1.50);
         patch.opacity = config::normalize_opacity(patch.opacity);
         patch.sound_volume = config::normalize_sound_volume(patch.sound_volume);
@@ -1773,7 +1826,14 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
             }
         }
 
-        let to_save = {
+        let known = serde_json::to_value(&patch).map_err(|e| e.to_string())?;
+        let mut fields: Vec<&str> = object.keys().filter(|key| known.get(*key).is_some()
+            && !matches!(key.as_str(), "activeCharacterId" | "characterOutfits" | "x" | "y" | "displayId" | "windowsDisplayId" | "macOriginX" | "macOriginY"))
+            .map(String::as_str).collect();
+        if size_changed { fields.extend(["x", "y"]); }
+        if object.contains_key("obsEnabled") && !patch.obs_enabled { fields.push("obsHidePet"); }
+        if object.contains_key("liveCaptureEnabled") && !patch.live_capture_enabled { fields.push("liveHidePet"); }
+        {
             let mut s = state.settings.lock().unwrap();
             #[cfg(target_os = "macos")]
             {
@@ -1795,10 +1855,11 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
                     patch.y = s.y;
                 }
             }
+            let result = if explicit_breed { config::try_save_cat_settings(&mut patch, &fields) }
+                else { try_save_settings(&mut patch, &fields) };
+            if let Err(error) = result { *s = load_settings(); return Err(error.to_string()); }
             *s = patch.clone();
-            s.clone()
-        };
-        save_settings(&to_save);
+        }
 
         let live_needs_sync = patch.live_capture_enabled != prev_live_enabled
             || (patch.live_capture_enabled && patch.keyboard_layout != prev_layout)
@@ -1820,10 +1881,10 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
         if size_changed {
             reposition_context_menu_if_open(&app);
         }
-        patch
+        Ok(patch)
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?
 }
 
 pub(crate) fn apply_autostart_and_sync(
@@ -1845,7 +1906,7 @@ pub(crate) fn apply_autostart_and_sync(
                 let mut s = state.settings.lock().unwrap();
                 s.autostart = actual_autostart;
                 s.autostart_admin = actual_admin;
-                save_settings(&s);
+                save_settings(&mut s, &["autostart", "autostartAdmin"]);
                 s.clone()
             };
             tray::sync_checkmarks(&updated);
@@ -2536,7 +2597,7 @@ fn set_pet_visible_from_menu(app: AppHandle, visible: bool) -> PetRuntimeStatus 
             if s.obs_hide_pet || s.live_hide_pet {
                 s.obs_hide_pet = false;
                 s.live_hide_pet = false;
-                save_settings(&s);
+                save_settings(&mut s, &["obsHidePet", "liveHidePet"]);
                 Some(s.clone())
             } else {
                 None
@@ -2637,7 +2698,7 @@ pub(crate) fn trigger_treat_feed_internal(app: &AppHandle, flavor: Option<String
         }
         if let Some(f) = flavor {
             s.treat_flavor = config::normalize_treat_flavor(&f);
-            save_settings(&s);
+            save_settings(&mut s, &["treatFlavor"]);
             let _ = app.emit("kuro-settings", s.clone());
         }
         s.treat_flavor.clone()
@@ -2673,7 +2734,7 @@ async fn record_treat_fed(
 ) -> Result<AppSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let updated = {
+        let mut updated = {
             let mut s = state.settings.lock().unwrap();
             if let Some(f) = flavor {
                 s.treat_flavor = config::normalize_treat_flavor(&f);
@@ -2681,7 +2742,7 @@ async fn record_treat_fed(
             s.treat_fed_count = s.treat_fed_count.saturating_add(1);
             s.clone()
         };
-        save_settings(&updated);
+        save_settings(&mut updated, &["treatFlavor", "treatFedCount"]);
         let _ = app.emit("kuro-settings", updated.clone());
         updated
     })
@@ -2781,7 +2842,7 @@ async fn save_tail_picker_selection(
         };
         updated.tail_key_mode = "custom".to_string();
         updated.tail_key_ids = normalize_tail_key_ids(&key_ids);
-        try_save_settings(&updated)
+        try_save_settings(&mut updated, &["tailKeyMode", "tailKeyIds"])
             .map_err(|error| format!("保存自定义尾巴按键失败: {error}"))?;
         {
             let mut settings = state.settings.lock().unwrap();
@@ -3415,6 +3476,10 @@ fn clear_peek_state(app: &AppHandle) {
 async fn set_peek_edge(app: AppHandle, edge: String) {
     let _ = tauri::async_runtime::spawn_blocking(move || {
         handover_stage::cancel(&app);
+        if app.state::<AppState>().settings.lock().unwrap().active_character_id.is_some() {
+            clear_peek_state(&app);
+            return;
+        }
         let clean = match edge.as_str() {
             "left" | "right" => edge,
             _ => "none".to_string(),
@@ -3535,6 +3600,11 @@ fn detect_linux_edge_peek_after_drag(
 ///   both unclamped and clamping X11/Wayland WMs cleanly.
 fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
     let state = app.state::<AppState>();
+    // Package rigs have no edge-peek transform in the v1 protocol.
+    if state.settings.lock().unwrap().active_character_id.is_some() {
+        clear_peek_state(app);
+        return "none".to_string();
+    }
     let previewed = state
         .peek_preview_edge
         .lock()
@@ -4363,7 +4433,7 @@ fn save_window_pos_inner(app: AppHandle) {
                 settings.mac_origin_x = Some(mx);
                 settings.mac_origin_y = Some(my);
             }
-            save_settings(&settings);
+            save_settings(&mut settings, &["displayId", "x", "y", "macOriginX", "macOriginY"]);
             unpinned.then(|| settings.clone())
         };
         if let Some(settings) = unpinned {
@@ -4386,7 +4456,7 @@ fn save_window_pos_inner(app: AppHandle) {
             let mut s = state.settings.lock().unwrap();
             s.x = Some(x + ins.left);
             s.y = Some(y + ins.top);
-            save_settings(&s);
+            save_settings(&mut s, &["x", "y"]);
         }
     }
 }
@@ -4443,7 +4513,15 @@ pub fn apply_breed_and_save(app: &AppHandle, breed: &str) {
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.cat_breed = normalized;
-        save_settings(&s);
+        if let Err(error)=config::try_save_cat_settings(&mut s,&["catBreed"]) {
+            *s=load_settings();
+            let restored = s.clone();
+            drop(s);
+            eprintln!("Cannot select cat: {error}");
+            // Reconcile native check items, which auto-toggle before the save attempt.
+            let _ = app.emit("kuro-settings", restored);
+            return;
+        }
         s.clone()
     };
     let _ = app.emit("kuro-settings", updated);
@@ -4452,6 +4530,7 @@ pub fn apply_breed_and_save(app: &AppHandle, breed: &str) {
 pub fn reload_and_emit_all(app: &AppHandle) {
     let cats = all_cats();
     let state = app.state::<AppState>();
+    *state.character_layouts.lock().unwrap() = character_selection::active_layouts().ok().flatten();
 
     let (
         disk_settings,
@@ -4482,6 +4561,7 @@ pub fn reload_and_emit_all(app: &AppHandle) {
         *s = disk_settings.clone();
         (disk_settings, sc, tc, display_changed, hpc, lns, lc)
     };
+    if disk_settings.active_character_id.is_some() { clear_peek_state(app); }
     state
         .mcp_enabled
         .store(disk_settings.mcp_enabled, Ordering::Relaxed);
@@ -4538,6 +4618,9 @@ pub fn reload_and_emit_all(app: &AppHandle) {
         }
     }
 
+    if let Ok(characters) = characters::list_characters() {
+        let _ = app.emit("kuro-characters", characters);
+    }
     let _ = app.emit("kuro-cats", cats);
     let _ = app.emit("kuro-settings", disk_settings);
 }
@@ -4565,6 +4648,8 @@ fn start_storage_watcher(app: AppHandle) {
         let mut last_wake_m = file_mtime(&wake_path);
         let mut last_cats_m = file_mtime(&c_path);
         let mut last_settings_m = file_mtime(&s_path);
+        let mut last_selection = character_selection::load().ok();
+        let mut last_character_generation = characters::load_registry().ok().map(|r| r.generation);
 
         loop {
             std::thread::sleep(Duration::from_millis(400));
@@ -4582,7 +4667,11 @@ fn start_storage_watcher(app: AppHandle) {
             }
             let cur_c = file_mtime(&c_path);
             let cur_s = file_mtime(&s_path);
-            if cur_c != last_cats_m || cur_s != last_settings_m {
+            let selection = character_selection::load().ok();
+            let generation = characters::load_registry().ok().map(|r| r.generation);
+            if cur_c != last_cats_m || cur_s != last_settings_m || selection != last_selection || generation != last_character_generation {
+                last_selection = selection;
+                last_character_generation = generation;
                 last_cats_m = cur_c;
                 last_settings_m = cur_s;
                 reload_and_emit_all(&app);
@@ -4605,7 +4694,7 @@ pub fn apply_scale_and_save(app: &AppHandle, scale: f64) {
             s.x = Some(nx);
             s.y = Some(ny);
         }
-        save_settings(&s);
+        save_settings(&mut s,if new_pos.is_some(){&["scale","x","y"]}else{&["scale"]});
         s.clone()
     };
     let _ = app.emit("kuro-settings", updated);
@@ -4625,7 +4714,7 @@ pub fn apply_keyboard_layout_and_save(app: &AppHandle, layout: &str) {
             s.x = Some(nx);
             s.y = Some(ny);
         }
-        save_settings(&s);
+        save_settings(&mut s, &["keyboardLayout", "x", "y"]);
         s.clone()
     };
     if updated.live_capture_enabled {
@@ -4641,7 +4730,7 @@ pub fn apply_keyboard_orientation_and_save(app: &AppHandle, orientation: &str) {
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.keyboard_orientation = normalized;
-        save_settings(&s);
+        save_settings(&mut s,&["keyboardOrientation"]);
         s.clone()
     };
     let _ = app.emit("kuro-settings", updated);
@@ -4654,7 +4743,7 @@ pub fn apply_tail_key_mode_and_save(app: &AppHandle, mode: &str) {
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.tail_key_mode = normalized;
-        save_settings(&s);
+        save_settings(&mut s,&["tailKeyMode"]);
         s.clone()
     };
     let _ = app.emit("kuro-settings", updated);
@@ -4682,7 +4771,7 @@ pub fn reset_window_position(app: &AppHandle) {
                 settings.mac_origin_x = Some(mx);
                 settings.mac_origin_y = Some(my);
             }
-            save_settings(&settings);
+            save_settings(&mut settings, &["x", "y", "macOriginX", "macOriginY"]);
         }
     });
 }
@@ -4729,7 +4818,7 @@ pub fn reset_window_position(app: &AppHandle) {
         let mut s = state.settings.lock().unwrap();
         s.x = Some(target_x);
         s.y = Some(target_y);
-        save_settings(&s);
+        save_settings(&mut s, &["x", "y"]);
         bubble_headroom::notify_resize_settled(app);
     }
 }
@@ -6745,6 +6834,20 @@ fn is_over_interactive_silhouette(rx: f64, ry: f64, layout: &str, peek_edge: &st
 }
 
 #[cfg(any(not(target_os = "linux"), test))]
+fn is_over_character_silhouette(rx: f64, ry: f64, layout: &motion2d_types::Layout) -> (bool, bool) {
+    let [cx, cy] = layout.pet_ellipse_center;
+    let [ex, ey] = layout.pet_ellipse_radius;
+    let over_body = ((rx-cx)/ex).powi(2) + ((ry-cy)/ey).powi(2) <= 1.0;
+    let x = rx * f64::from(layout.logical_size[0]);
+    let y = ry * f64::from(layout.logical_size[1]);
+    let dx = x-layout.keyboard_center[0]; let dy = y-layout.keyboard_center[1];
+    let (sin, cos) = (-layout.keyboard_tilt_rad).sin_cos();
+    let over_keyboard = (dx*cos-dy*sin).abs() <= layout.keyboard_size[0]*0.5+8.0
+        && (dx*sin+dy*cos).abs() <= layout.keyboard_size[1]*0.5+8.0;
+    let over_mouse = ((x-layout.mouse_base[0])/28.0).powi(2) + ((y-layout.mouse_base[1])/36.0).powi(2) <= 1.0;
+    (over_body || over_keyboard || over_mouse, over_body)
+}
+
 fn tail_picker_captures_cursor(
     bounds: Option<TailPickerBounds>,
     rx: f64,
@@ -6775,6 +6878,17 @@ fn tail_picker_captures_cursor(
 #[cfg(test)]
 mod tail_picker_hit_tests {
     use super::{tail_picker_captures_cursor, TailPickerBounds};
+
+    #[test]
+    fn character_hit_region_uses_selected_layout_ellipse() {
+        let motion: crate::motion2d_types::Motion2d = serde_json::from_value(crate::motion2d::reference()).unwrap();
+        let mut layout=motion.layouts.compact;
+        layout.pet_ellipse_center=[0.12,0.18];layout.pet_ellipse_radius=[0.05,0.07];
+        assert_eq!(super::is_over_character_silhouette(0.12,0.18,&layout),(true,true));
+        assert_eq!(super::is_over_character_silhouette(0.48,0.49,&layout),(false,false));
+        let [w,h]=layout.logical_size.map(f64::from);
+        assert_eq!(super::is_over_character_silhouette(layout.keyboard_center[0]/w,layout.keyboard_center[1]/h,&layout),(true,false));
+    }
 
     #[test]
     fn captures_picker_controls_and_keyboard_only_while_open() {
@@ -6893,6 +7007,8 @@ fn start_hit_test_loop(
     paused_guard: Arc<AtomicBool>,
 ) {
     let tail_picker_bounds = app.state::<AppState>().tail_picker_bounds.clone();
+    let character_layouts = app.state::<AppState>().character_layouts.clone();
+    let builtin_motion: motion2d_types::Motion2d = serde_json::from_value(motion2d::reference()).expect("built-in motion");
     let peek_edge_state = app.state::<AppState>().peek_edge.clone();
     let treat_active = app.state::<AppState>().treat_active.clone();
     std::thread::spawn(move || {
@@ -7333,14 +7449,14 @@ fn start_hit_test_loop(
             let rx = (cx - pet_x) as f64 / w;
             let ry = (cy - pet_y) as f64 / h;
             let inside = rx >= 0.0 && rx <= 1.0 && ry >= 0.0 && ry <= 1.0;
-            let (locked, always_on_top, yield_on_fullscreen, layout_str, cur_scale, is_2d_stage) = {
+            let (locked, always_on_top, yield_on_fullscreen, layout_str, cur_scale, is_2d_stage, active_id, breed) = {
                 let s = settings.lock().unwrap();
                 let layout = match s.keyboard_layout.as_str() {
                     "108" => "108",
                     "98" => "98",
                     _ => "65",
                 };
-                let use_2d = is_win7_ulw || s.render_mode == "2d" || s.cat_breed == "dafeiyu";
+                let use_2d = is_win7_ulw || s.active_character_id.is_some() || s.render_mode == "2d" || s.cat_breed == "dafeiyu";
                 (
                     s.click_through_locked,
                     s.always_on_top,
@@ -7348,6 +7464,7 @@ fn start_hit_test_loop(
                     layout,
                     s.scale.clamp(0.20, 1.50),
                     use_2d,
+                    s.active_character_id.clone(), s.cat_breed.clone(),
                 )
             };
             #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -7652,9 +7769,28 @@ fn start_hit_test_loop(
             let (bw, bh) = base_dimensions(layout_str);
             let win_log_w = (w / sf).max(1.0);
             let win_log_h = (h / sf).max(1.0);
+            let selected_layout = character_layouts.lock().unwrap().as_ref()
+                .filter(|(id, _)| active_id.as_deref() == Some(id.as_str()))
+                .map(|(_, layouts)| if layout_str == "108" { layouts.full.clone() } else { layouts.compact.clone() });
+            let procedural_layout = selected_layout.or_else(|| if active_id.is_none() && breed == "dafeiyu" {
+                let mut layout = if layout_str == "108" { builtin_motion.layouts.full.clone() } else { builtin_motion.layouts.compact.clone() };
+                if layout_str == "98" {
+                    layout.logical_size = [480, 450];
+                    layout.keyboard_center = [264.0, 355.0];
+                    layout.keyboard_size = [342.0, 96.0];
+                    layout.keyboard_tilt_rad = 2.8_f64.to_radians();
+                    layout.mouse_base = [62.0, 328.0];
+                    layout.pet_ellipse_center = [241.6 / 480.0, 216.6 / 450.0];
+                    layout.pet_ellipse_radius = [105.0 * 265.0 / 262.0 / 480.0, 118.8 * 265.0 / 262.0 / 450.0];
+                }
+                Some(layout)
+            } else { None });
             let (pet_rx, pet_ry) = if is_2d_stage {
-                let pet_w_frac = ((bw * cur_scale) / win_log_w).clamp(0.05, 1.0);
-                let pet_h_frac = ((bh * cur_scale) / win_log_h).clamp(0.05, 1.0);
+                let (pet_w_frac, pet_h_frac) = if let Some(layout) = &procedural_layout {
+                    let [lw, lh] = layout.logical_size.map(f64::from);
+                    let scale = cur_scale.min(win_log_w / lw).min(win_log_h / lh);
+                    (lw * scale / win_log_w, lh * scale / win_log_h)
+                } else { (((bw * cur_scale) / win_log_w).clamp(0.05, 1.0), ((bh * cur_scale) / win_log_h).clamp(0.05, 1.0)) };
                 let pet_x0 = 1.0 - pet_w_frac;
                 let pet_y0 = 1.0 - pet_h_frac;
                 ((rx - pet_x0) / pet_w_frac, (ry - pet_y0) / pet_h_frac)
@@ -7663,10 +7799,9 @@ fn start_hit_test_loop(
             };
             let inside_pet = pet_rx >= 0.0 && pet_rx <= 1.0 && pet_ry >= 0.0 && pet_ry <= 1.0;
 
-            let cur_peek = peek_edge_state
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_else(|_| "none".to_string());
+            let cur_peek = if active_id.is_some() { "none".to_string() } else {
+                peek_edge_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "none".to_string())
+            };
             let (over_interactive, raw_over_cat) = if cur_peek == "left" || cur_peek == "right" {
                 if inside {
                     is_over_interactive_silhouette(rx, ry, layout_str, &cur_peek)
@@ -7674,7 +7809,8 @@ fn start_hit_test_loop(
                     (false, false)
                 }
             } else if inside_pet {
-                is_over_interactive_silhouette(pet_rx, pet_ry, layout_str, &cur_peek)
+                if let Some(layout) = &procedural_layout { is_over_character_silhouette(pet_rx, pet_ry, layout) }
+                else { is_over_interactive_silhouette(pet_rx, pet_ry, layout_str, &cur_peek) }
             } else {
                 (false, false)
             };
@@ -8791,7 +8927,7 @@ pub fn run() {
         let mut s = load_settings();
         if s.click_through_locked {
             s.click_through_locked = false;
-            save_settings(&s);
+            save_settings(&mut s, &["clickThroughLocked"]);
         }
     }
 
@@ -8841,7 +8977,7 @@ pub fn run() {
         if set_windows_autostart(true).is_err() {
             initial_settings.autostart = false;
         }
-        save_settings(&initial_settings);
+        save_settings(&mut initial_settings, &["autostart"]);
     }
     let settings_arc = Arc::new(Mutex::new(initial_settings.clone()));
     let menu_open = Arc::new(AtomicBool::new(false));
@@ -8864,6 +9000,7 @@ pub fn run() {
         .manage(bubble_headroom::BubbleHeadroom::default())
         .manage(AppState {
             settings: settings_arc,
+            character_layouts: Arc::new(Mutex::new(character_selection::active_layouts().ok().flatten())),
             menu_open,
             menu_anchor_tray: Arc::new(AtomicBool::new(false)),
             tail_picker_bounds: Arc::new(Mutex::new(None)),
@@ -9075,7 +9212,7 @@ pub fn run() {
                         guard.y = Some(py);
                         guard.mac_origin_x = Some(mx);
                         guard.mac_origin_y = Some(my);
-                        save_settings(&guard);
+                        save_settings(&mut guard, &["x", "y", "macOriginX", "macOriginY"]);
                     }
                 }
             }
@@ -9134,7 +9271,10 @@ pub fn run() {
             );
 
             // Forward settings / cats / privacy broadcasts to OBS SSE clients (1ns no-op when OBS is off)
-            handle.listen("kuro-settings", |ev| {
+            let character_reset_handle = handle.clone();
+            handle.listen("kuro-settings", move |ev| {
+                let epoch = character_sync::invalidate();
+                let _ = character_reset_handle.emit("kuro-character-reset", serde_json::json!({"epoch": epoch}));
                 obs::broadcast_raw("settings", ev.payload());
             });
             handle.listen("kuro-cats", |ev| {
@@ -9246,7 +9386,7 @@ pub fn run() {
                                 let mut s = state.settings.lock().unwrap();
                                 s.autostart = next_auto;
                                 s.autostart_admin = next_admin;
-                                save_settings(&s);
+                                save_settings(&mut s, &["autostart", "autostartAdmin"]);
                                 s.clone()
                             };
                             tray::sync_checkmarks(&updated);
@@ -9264,6 +9404,8 @@ pub fn run() {
             get_resolved_locale,
             trim_idle_memory,
             get_cats,
+            get_active_character, get_character_list, get_character_asset, switch_character,
+            character_sync_epoch, publish_character_state,
             get_game_active,
             get_gpu_eco_active,
             get_tablet_active,

@@ -1,3 +1,5 @@
+import type { ProceduralCharacterRenderer } from './proceduralCharacterRenderer';
+import type { CharacterContinuousState } from './characterSync';
 import {
   KEYBOARD_LAYOUTS,
   getKeyboardLayout,
@@ -335,7 +337,10 @@ export class KuroCatEngine {
   private renderScale = 1.0;
   private chromaKeyBg: string | null = null;
   private embedded = false;
-  private dafeiyu = new DaFeiYuRenderer();
+  private builtinDafeiyu = new DaFeiYuRenderer();
+  private dafeiyu: ProceduralCharacterRenderer = this.builtinDafeiyu;
+  private packageActor = false;
+  private appearanceId = 'black';
   private readonly nameTag2d = new CatNameTag2D();
   private catTail = {
     heldVks: new Set<number>(),
@@ -396,6 +401,16 @@ export class KuroCatEngine {
   }
 
   public setPrivacyMode(active: boolean): void {
+    if (active === this.privacyMode) return;
+    this.mouseLeftDown = this.mouseRightDown = this.mouseMiddleDown = false;
+    this.lastMouseMoveAt = this.lastMouseClickAt = -10000;
+    this.recentKeyTimes.length = 0;
+    this.lastAnyKeyAt = -10000;
+    this.resetPetStrokes();
+    this.petEnergy = 0;
+    this.mouseBadges.length = 0;
+    this.heldKeys.clear();
+    this.catTail.heldVks.clear();
     this.wakeAction();
     this.privacyMode = active;
     this.dafeiyu.onPrivacyModeChanged(active);
@@ -1001,6 +1016,11 @@ export class KuroCatEngine {
     );
   }
 
+  public characterPointAtClient(clientX: number, clientY: number): { x: number; y: number } | null {
+    const point = this.clientToLogical(clientX, clientY);
+    return point ? { x: point.x / this.logicalW, y: point.y / this.logicalH } : null;
+  }
+
   public hitTestKeyAtClientPoint(clientX: number, clientY: number): KeySpec | null {
     if (
       !this.tailPickerActive &&
@@ -1102,7 +1122,7 @@ export class KuroCatEngine {
   }
 
   public setPeekEdge(edge: PeekEdge): void {
-    const next: PeekEdge = edge === 'left' || edge === 'right' ? edge : 'none';
+    const next: PeekEdge = !this.packageActor && (edge === 'left' || edge === 'right') ? edge : 'none';
     const hadPreview = this.peekPreviewEdge !== 'none';
     this.peekPreviewEdge = 'none';
     if (next !== this.peekEdge) {
@@ -1126,7 +1146,7 @@ export class KuroCatEngine {
 
   /** Live drag preview: cat preemptively tucks desk & peeks its head while still dragged at a screen edge (Option 2, no neon bar!). */
   public setPeekPreview(edge: PeekEdge): void {
-    const next: PeekEdge = edge === 'left' || edge === 'right' ? edge : 'none';
+    const next: PeekEdge = !this.packageActor && (edge === 'left' || edge === 'right') ? edge : 'none';
     if (next !== this.peekPreviewEdge) {
       this.peekPreviewEdge = next;
       if (next !== 'none') {
@@ -1578,6 +1598,7 @@ export class KuroCatEngine {
     prevAnyKeyAt: number,
     now: number,
   ): boolean {
+    if (this.catBreed === 'dafeiyu' && !this.dafeiyu.motion.tail.enabled) return false;
     if (this.tailKeyMode === 'off') return false;
     if (this.tailKeyMode === 'custom') {
       return this.tailKeyIdSet.has(spec.id);
@@ -1586,10 +1607,10 @@ export class KuroCatEngine {
       if (EDGE_PROTECTED_WASD_IDS.has(spec.id)) return false;
       const edgeThresholdX =
         this.keyboardLayout === '108'
-          ? this.kbCenterX + this.kbWidth * 0.22
+          ? this.kbCenterX + this.kbWidth * (this.isProcedural() ? this.dafeiyu.motion.bindings.edgeThresholds[1] : 0.22)
           : this.keyboardLayout === '98'
             ? this.kbCenterX + this.kbWidth * 0.26
-            : this.kbCenterX + this.kbWidth * 0.34;
+            : this.kbCenterX + this.kbWidth * (this.isProcedural() ? this.dafeiyu.motion.bindings.edgeThresholds[0] : 0.34);
       return targetPoint.x >= edgeThresholdX;
     }
 
@@ -1621,7 +1642,8 @@ export class KuroCatEngine {
     // 2) Satisfying punctuation flourish: tail slaps Enter / Numpad Enter right after typing a burst!
     if (
       (spec.id === 'enter' || spec.id === 'np_ent') &&
-      (this.typingEnergy > 0.24 || (now - prevAnyKeyAt < 450 && this.recentKeyTimes.length >= 2))
+      ((this.catBreed !== 'dafeiyu' && this.typingEnergy > 0.24) ||
+        (now - prevAnyKeyAt < (this.catBreed === 'dafeiyu' ? this.dafeiyu.motion.bindings.enterFlourishMs : 450) && this.recentKeyTimes.length >= 2))
     ) {
       return true;
     }
@@ -1630,6 +1652,15 @@ export class KuroCatEngine {
 
   private syncLayoutPositions(): void {
     const isBigFish = this.catBreed === 'dafeiyu';
+    if (isBigFish) {
+      if (!this.packageActor) this.builtinDafeiyu.setKeyboardLayout(this.keyboardLayout);
+      const l = this.keyboardLayout === '108' ? this.dafeiyu.motion.layouts.full : this.dafeiyu.motion.layouts.compact;
+      [this.logicalW,this.logicalH]=l.logicalSize;[this.kbCenterX,this.kbCenterY]=l.keyboardCenter;
+      [this.kbWidth,this.kbHeight]=l.keyboardSize;this.kbTiltRad=l.keyboardTiltRad;
+      [this.mouseBaseX,this.mouseBaseY]=l.mouseBase;
+      this.peekTransform = this.computePeekTransform2D();
+      return;
+    }
     if (this.keyboardLayout === '108') {
       this.logicalW = 540;
       this.logicalH = 456;
@@ -1702,9 +1733,59 @@ export class KuroCatEngine {
     return { breed: 'black', customSkin: null, species: 'cat' };
   }
 
+  private characterFollower=false;
+  public setCharacterFollower(active:boolean):void {this.characterFollower=active;this.dafeiyu.setFollowing(active);this.resetCharacterInput();}
+  public getCharacterState():CharacterContinuousState|null {return this.isProcedural()?this.dafeiyu.continuousState():null;}
+  public applyCharacterState(state:CharacterContinuousState,ageMs:number):void {
+    if(this.isProcedural()){this.dafeiyu.applyContinuousState(state,ageMs);this.wakeAction();}
+  }
+  public setProceduralCharacter(actor: ProceduralCharacterRenderer | null): void {
+    this.packageActor = !!actor;
+    if (actor) {
+      // External v1 rigs define ordinary compact/full layouts, without an edge-peek transform.
+      this.peekEdge = this.peekPreviewEdge = 'none';
+      this.peekAmount = this.peekHover = 0;
+      this.peekSpring.set(0);
+      this.peekHoverSpring.set(0);
+    }
+    this.dafeiyu = actor ?? this.builtinDafeiyu;
+    this.dafeiyu.setFollowing(this.characterFollower);
+    if (actor) { this.catBreed = 'dafeiyu'; this.tailKeyMode=actor.motion.bindings.tailMode; this.tailKeyIdSet=new Set(actor.motion.bindings.customKeys); }
+    this.resetPetStrokes(); this.petEnergy=0; this.cursorOverCat=false;
+    this.heldKeys.clear(); this.bubbles.length=0; this.mouseBadges.length=0;
+    this.recentKeyTimes.length=0;this.lastAnyKeyAt=-10000;
+    this.lastMouseMoveAt=this.lastMouseClickAt=-10000;
+    this.mouseLeftDown=this.mouseRightDown=this.mouseMiddleDown=false;
+    for(const key of this.keyAnims.values()){key.pressed=false;key.pressAmount=0;}
+    this.dafeiyu.onPrivacyModeChanged(this.privacyMode);
+    this.syncLayoutPositions(); this.wakeAction();
+  }
+  public resetCharacterInput(): void {
+    if (!this.isProcedural()) return;
+    this.resetPetStrokes();this.petEnergy=0;this.cursorOverCat=false;
+    this.privacyTypingAt=-10000;
+    this.mouseLeftDown=this.mouseRightDown=this.mouseMiddleDown=false;
+    this.lastMouseMoveAt=this.lastMouseClickAt=-10000;
+    this.recentKeyTimes.length=0;this.lastAnyKeyAt=-10000;
+    this.heldKeys.clear();this.bubbles.length=0;this.mouseBadges.length=0;
+    for(const key of this.keyAnims.values()){key.pressed=false;key.pressAmount=0;}
+    this.dafeiyu.onPrivacyModeChanged(this.privacyMode);this.wakeAction();
+  }
+  public proceduralHitTest(x:number,y:number): boolean { return this.dafeiyu.hitTest(x,y); }
+  public isProcedural(): boolean { return this.catBreed === 'dafeiyu'; }
   public setCatAppearance(breedId: string, skin?: CatSkinConfig | null): void {
+    if (this.packageActor) return;
+    if(breedId!==this.appearanceId){
+      this.appearanceId=breedId;this.dafeiyu.onPrivacyModeChanged(this.privacyMode);
+      this.heldKeys.clear();this.bubbles.length=0;this.mouseBadges.length=0;
+      this.resetPetStrokes();this.petEnergy=0;
+      this.recentKeyTimes.length=0;this.lastAnyKeyAt=-10000;
+      this.lastMouseMoveAt=this.lastMouseClickAt=-10000;
+      this.mouseLeftDown=this.mouseRightDown=this.mouseMiddleDown=false;
+      for(const key of this.keyAnims.values()){key.pressed=false;key.pressAmount=0;}
+    }
     if (breedId !== 'dafeiyu' && this.catBreed === 'dafeiyu') {
-      this.dafeiyu.releaseSprites();
+      this.builtinDafeiyu.releaseSprites();
     }
     const resolved = this.resolveAppearance(breedId, skin);
     this.catBreed = resolved.breed;
@@ -1842,12 +1923,14 @@ export class KuroCatEngine {
     const nextLayout: KeyboardLayoutId = normalizeKeyboardLayout(layout);
     const nextOrientation: KeyboardOrientation = orientation === 'viewer' ? 'viewer' : 'cat';
     const layoutChanged = this.keyboardLayout !== nextLayout;
+    const orientationChanged = this.keyboardOrientation !== nextOrientation;
     this.keyboardLayout = nextLayout;
     this.keyboardOrientation = nextOrientation;
 
     this.syncLayoutPositions();
 
-    if (layoutChanged) {
+    if (layoutChanged || (orientationChanged && this.isProcedural())) {
+      if (this.isProcedural()) this.resetCharacterInput();
       for (const anim of this.keyAnims.values()) {
         anim.pressed = false;
         anim.pressAmount = 0;
@@ -2277,7 +2360,7 @@ export class KuroCatEngine {
   }
 
   public releaseCachedResources(): void {
-    this.dafeiyu.releaseSprites();
+    this.builtinDafeiyu.releaseSprites();
     if (this.kbCacheCanvas) {
       this.kbCacheCanvas.width = 0;
       this.kbCacheCanvas.height = 0;
@@ -2993,6 +3076,7 @@ export class KuroCatEngine {
       if (!repeat) this.onPrivacyTyping();
       return;
     }
+    if (repeat && this.catBreed === 'dafeiyu' && !this.dafeiyu.hasHeldKey(vk)) return;
     const now = performance.now();
     const spec = resolveKeyByVk(vk, this.keyboardLayout);
     if (!spec) return;
@@ -3051,7 +3135,7 @@ export class KuroCatEngine {
       const dafeiyuMouseBusy =
         dafeiyuLayout.mouseLeft ||
         dafeiyuLayout.mouseRight ||
-        now - dafeiyuLayout.mouseActiveAt < 900;
+        now - dafeiyuLayout.mouseActiveAt < this.dafeiyu.motion.bindings.mouseActiveMs;
       const dafeiyuUseTail =
         useTail ||
         this.shouldUseTailForKey(spec, rawKeyPt, dafeiyuMouseBusy, prevAnyKeyAt, now);
@@ -3294,14 +3378,14 @@ export class KuroCatEngine {
     const primary = this.customSkin
       ? this.customSkin.accentColor
       : this.catBreed === 'dafeiyu'
-        ? '#5cc8ff'
+        ? this.dafeiyu.motion.particles.heartColor
         : this.catBreed === 'ragdoll'
           ? '#7ac7ff'
           : '#d4f044';
     const scroll = this.customSkin
       ? this.customSkin.accentSideColor
       : this.catBreed === 'dafeiyu'
-        ? '#2563eb'
+        ? this.dafeiyu.motion.particles.waterColor
         : this.catBreed === 'ragdoll'
           ? '#4690d8'
           : '#92ba12';
@@ -3447,6 +3531,9 @@ export class KuroCatEngine {
   }
 
   public onWindowCursor(relX: number, relY: number, overCat: boolean, input: 'pointer' | 'touch' = 'pointer'): void {
+    if (this.isProcedural()) {
+      this.dafeiyu.onWindowCursor(relX, relY, overCat, !this.mouseLeftDown && !this.mouseRightDown, this.keyboardLayout === '108');
+    }
     const now = performance.now();
     const cursorDelta = Math.hypot(relX - this.cursorRelX, relY - this.cursorRelY);
     const hasPointerPosition = input === 'pointer';
@@ -4918,7 +5005,7 @@ export class KuroCatEngine {
         ctx.rotate(rot);
         ctx.translate(-pivotX, -pivotY);
       }
-      this.dafeiyu.renderBody(ctx, now, layout, peekP);
+      this.dafeiyu.renderBody(ctx, now, layout);
       ctx.restore();
 
       // Layer 2: Mini mouse & mechanical keyboard (slide & fade cleanly away in Edge Peek Mode)
@@ -4967,13 +5054,13 @@ export class KuroCatEngine {
         const midY = (topEdge + bottomEdge) * 0.5;
         const isLeft = this.peekVisualEdge === 'left';
         const edgeX = isLeft ? leftEdge : rightEdge;
-        this.dafeiyu.renderEdgePeekHands(ctx, edgeX, midY, isLeft, peekP, now);
+        if (!this.packageActor) this.builtinDafeiyu.renderEdgePeekHands(ctx, edgeX, midY, isLeft, peekP, now);
       }
 
       // Layer 5: Keycap bubbles & mouse click badges (hidden while peeking)
       if (this.showKeyBubbles && !this.privacyMode && peekP < 0.4) {
-        this.drawKeyBubbles(ctx);
-        this.drawMouseBadges(ctx);
+        if (this.dafeiyu.motion.presentation.keyboardBubbles) this.drawKeyBubbles(ctx);
+        if (this.dafeiyu.motion.presentation.mouseBadges) this.drawMouseBadges(ctx);
       }
       ctx.restore();
       return;

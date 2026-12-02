@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::io::Write;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -548,33 +548,50 @@ pub fn builtin_cats() -> Vec<CatSkinConfig> {
 }
 
 pub fn load_custom_cats() -> Vec<CatSkinConfig> {
-    let path = cats_path();
-    if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(mut parsed) = serde_json::from_str::<Vec<CatSkinConfig>>(&content) {
-            for c in &mut parsed {
-                c.id = sanitize_cat_id(&c.id);
-                c.builtin = false;
-            }
-            return parsed;
-        }
-    }
-    vec![]
+    load_custom_cats_at(&crate::config::app_data_dir())
 }
 
-pub fn save_custom_cats(cats: &[CatSkinConfig]) -> Result<(), String> {
+fn load_custom_cats_at(root: &Path) -> Vec<CatSkinConfig> {
+    try_load_custom_cats_at(root).unwrap_or_default()
+}
+
+fn try_load_custom_cats_at(root: &Path) -> Result<Vec<CatSkinConfig>, String> {
+    let content = match fs::read_to_string(root.join("cats.json")) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("Cannot read cat catalog: {e}")),
+    };
+    let mut cats: Vec<CatSkinConfig> = serde_json::from_str(&content)
+        .map_err(|e| format!("Invalid cat catalog: {e}"))?;
+    for cat in &mut cats {
+        cat.id = sanitize_cat_id(&cat.id);
+        cat.builtin = false;
+    }
+    Ok(cats)
+}
+
+// Call only while holding the shared catalog lock. Readers see old or complete new JSON.
+fn save_custom_cats_at(root: &Path, cats: &[CatSkinConfig]) -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT_WRITE: AtomicUsize = AtomicUsize::new(0);
-    let path = cats_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let json = serde_json::to_string_pretty(cats).map_err(|e| e.to_string())?;
-    let write_id = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = path.with_extension(format!("json.{}.{write_id}.tmp", std::process::id()));
-    let res = fs::write(&tmp_path, json).and_then(|()| fs::rename(&tmp_path, &path));
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-    res.map_err(|e| e.to_string())
+    let json = serde_json::to_vec_pretty(cats).map_err(|e| e.to_string())?;
+    let (temp, mut file) = loop {
+        let sequence = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
+        let path = root.join(format!("cats.{}.{sequence}.next.json", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => break (path, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    file.write_all(&json).and_then(|()| file.sync_all()).map_err(|e| e.to_string())?;
+    drop(file);
+    fs::rename(&temp, root.join("cats.json")).map_err(|e| e.to_string())
+}
+
+pub(crate) fn catalog_contains_id(root: &Path, id: &str) -> Result<bool, String> {
+    let custom = try_load_custom_cats_at(root)?;
+    Ok(builtin_cats().iter().chain(custom.iter()).any(|cat| cat.id == id))
 }
 
 pub fn all_cats() -> Vec<CatSkinConfig> {
@@ -881,54 +898,85 @@ pub fn sanitize_and_validate_cat(cat: &mut CatSkinConfig) -> Result<(), String> 
     Ok(())
 }
 
-pub fn upsert_custom_cat(mut cat: CatSkinConfig) -> Result<CatSkinConfig, String> {
-    sanitize_and_validate_cat(&mut cat)?;
+pub fn upsert_custom_cat(cat: CatSkinConfig) -> Result<CatSkinConfig, String> {
+    upsert_custom_cat_at(&crate::config::app_data_dir(), cat)
+}
 
-    let mut custom = load_custom_cats();
+fn upsert_custom_cat_at(root: &Path, mut cat: CatSkinConfig) -> Result<CatSkinConfig, String> {
+    sanitize_and_validate_cat(&mut cat)?;
+    let _lock = crate::character_import::acquire_lock_at(root).map_err(|e| e.message)?;
+    let mut custom = try_load_custom_cats_at(root)?;
+    // Existing cats remain editable even if the unrelated character registry is damaged.
+    let existing = builtin_cats().iter().any(|c| c.id == cat.id)
+        || custom.iter().any(|c| c.id == cat.id);
+    if !existing && crate::characters::load_registry_at(root).map_err(|e| e.message)?.characters.contains_key(&cat.id) {
+        return Err("ID belongs to an imported character package".to_string());
+    }
+    if cat.name.trim().is_empty() {
+        cat.name = cat.id.clone();
+    }
+    cat.builtin = false;
     if let Some(existing) = custom.iter_mut().find(|c| c.id == cat.id) {
         *existing = cat.clone();
     } else {
         custom.push(cat.clone());
     }
-    save_custom_cats(&custom)?;
+    save_custom_cats_at(root, &custom)?;
     Ok(cat)
 }
 
-/// Partial update: merges only the provided JSON fields onto an existing cat (custom or built-in).
+/// Partial updates read and publish under the same catalog lock as package imports.
 pub fn patch_custom_cat(
     id: &str,
     patch: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<CatSkinConfig, String> {
-    let clean_id = sanitize_cat_id(id);
-    let existing = all_cats()
-        .into_iter()
-        .find(|c| c.id == clean_id)
-        .ok_or_else(|| format!("Cat '{}' not found. Use upsert_cat to create a new cat.", clean_id))?;
+    patch_custom_cat_at(&crate::config::app_data_dir(), id, patch)
+}
 
-    let mut base = serde_json::to_value(&existing).map_err(|e| e.to_string())?;
-    let Some(obj) = base.as_object_mut() else {
-        return Err("Internal serialization error".to_string());
-    };
-    for (k, v) in patch {
-        if k == "id" || k == "builtin" {
-            continue;
+fn patch_custom_cat_at(
+    root: &Path,
+    id: &str,
+    patch: &serde_json::Map<String, serde_json::Value>,
+) -> Result<CatSkinConfig, String> {
+    let _lock = crate::character_import::acquire_lock_at(root).map_err(|e| e.message)?;
+    let clean_id = sanitize_cat_id(id);
+    let mut custom = try_load_custom_cats_at(root)?;
+    let existing = custom.iter().find(|cat| cat.id == clean_id).cloned()
+        .or_else(|| builtin_cats().into_iter().find(|cat| cat.id == clean_id))
+        .ok_or_else(|| format!("Cat '{}' not found. Use upsert_cat to create a new cat.", clean_id))?;
+    let mut base = serde_json::to_value(existing).map_err(|e| e.to_string())?;
+    let object = base.as_object_mut().ok_or("Internal serialization error")?;
+    for (key, value) in patch {
+        if key != "id" && key != "builtin" {
+            object.insert(key.clone(), value.clone());
         }
-        obj.insert(k.clone(), v.clone());
     }
-    let parsed: CatSkinConfig =
-        serde_json::from_value(base).map_err(|e| format!("Invalid patch field: {}", e))?;
-    upsert_custom_cat(parsed)
+    let mut cat: CatSkinConfig = serde_json::from_value(base)
+        .map_err(|e| format!("Invalid patch field: {e}"))?;
+    sanitize_and_validate_cat(&mut cat)?;
+    if let Some(existing) = custom.iter_mut().find(|existing| existing.id == cat.id) {
+        *existing = cat.clone();
+    } else {
+        custom.push(cat.clone());
+    }
+    save_custom_cats_at(root, &custom)?;
+    Ok(cat)
 }
 
 pub fn delete_custom_cat(id: &str) -> Result<bool, String> {
+    delete_custom_cat_at(&crate::config::app_data_dir(), id)
+}
+
+fn delete_custom_cat_at(root: &Path, id: &str) -> Result<bool, String> {
+    let _lock = crate::character_import::acquire_lock_at(root).map_err(|e| e.message)?;
     let clean_id = sanitize_cat_id(id);
-    let mut custom = load_custom_cats();
+    let mut custom = try_load_custom_cats_at(root)?;
     let before = custom.len();
     custom.retain(|c| c.id != clean_id);
     if custom.len() == before {
         return Ok(false);
     }
-    save_custom_cats(&custom)?;
+    save_custom_cats_at(root, &custom)?;
     Ok(true)
 }
 
@@ -1198,4 +1246,112 @@ mod tests {
         cat.fur_color = "not-a-color".to_string();
         assert!(sanitize_and_validate_cat(&mut cat).is_err());
     }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    struct Catalog(PathBuf);
+    impl Catalog {
+        fn new() -> Self {
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let path = std::env::temp_dir().join(format!("kurocat-catalog-test-{}-{stamp}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    // Retain test catalogs for diagnosis; cleanup requires an explicit user request.
+    fn cat(id: &str) -> CatSkinConfig {
+        let mut cat = builtin_cats().remove(0);
+        cat.id = id.to_string();
+        cat
+    }
+    #[test]
+    fn damaged_character_registry_does_not_block_existing_cat_updates() {
+        let root = Catalog::new();
+        upsert_custom_cat_at(&root.0, cat("my-cat")).unwrap();
+        fs::write(root.0.join("characters.json"), b"broken").unwrap();
+        let mut changed = cat("my-cat");
+        changed.name = "Updated".into();
+        upsert_custom_cat_at(&root.0, changed).unwrap();
+        upsert_custom_cat_at(&root.0, cat("black")).unwrap();
+        assert_eq!(try_load_custom_cats_at(&root.0).unwrap()[0].name, "Updated");
+        assert!(upsert_custom_cat_at(&root.0, cat("new-cat")).is_err());
+        assert!(delete_custom_cat_at(&root.0, "my-cat").unwrap());
+    }
+    #[test]
+    fn writes_and_conflict_checks_reject_damaged_cat_catalog_without_overwriting() {
+        let root = Catalog::new();
+        let damaged = b"not a cat catalog";
+        fs::write(root.0.join("cats.json"), damaged).unwrap();
+        assert!(upsert_custom_cat_at(&root.0, cat("black")).is_err());
+        assert!(delete_custom_cat_at(&root.0, "my-cat").is_err());
+        assert!(catalog_contains_id(&root.0, "my-cat").is_err());
+        assert_eq!(fs::read(root.0.join("cats.json")).unwrap(), damaged);
+    }
+    #[test]
+    fn character_conflict_check_does_not_truncate_long_ids() {
+        let root = Catalog::new();
+        let cat_id = "a".repeat(36);
+        upsert_custom_cat_at(&root.0, cat(&cat_id)).unwrap();
+        assert!(catalog_contains_id(&root.0, &cat_id).unwrap());
+        assert!(!catalog_contains_id(&root.0, &(cat_id + "-person")).unwrap());
+    }
+    #[test]
+    fn deletion_and_upsert_share_the_catalog_lock() {
+        let root = Catalog::new();
+        upsert_custom_cat_at(&root.0, cat("old-cat")).unwrap();
+        let lock = crate::character_import::acquire_lock_at(&root.0).unwrap();
+        assert!(delete_custom_cat_at(&root.0, "old-cat").is_err());
+        assert!(upsert_custom_cat_at(&root.0, cat("new-cat")).is_err());
+        drop(lock);
+        upsert_custom_cat_at(&root.0, cat("new-cat")).unwrap();
+        delete_custom_cat_at(&root.0, "old-cat").unwrap();
+        assert!(catalog_contains_id(&root.0, "new-cat").unwrap());
+        assert!(!catalog_contains_id(&root.0, "old-cat").unwrap());
+    }
+    #[test]
+    fn partial_updates_preserve_other_fields_and_ignore_identity_changes() {
+        let root = Catalog::new();
+        let mut initial = cat("my-cat");
+        initial.face_shape = Some("square".into());
+        initial.jaw_squareness = Some(0.85);
+        let initial = upsert_custom_cat_at(&root.0, initial).unwrap();
+        let patch = serde_json::json!({
+            "id": "replacement", "builtin": true,
+            "earShape": "floppy", "eyeSquint": 0.35
+        });
+        let updated = patch_custom_cat_at(&root.0, "my-cat", patch.as_object().unwrap()).unwrap();
+        assert_eq!(updated.id, initial.id);
+        assert!(!updated.builtin);
+        assert_eq!(updated.face_shape, initial.face_shape);
+        assert_eq!(updated.jaw_squareness, initial.jaw_squareness);
+        assert_eq!(updated.ear_shape.as_deref(), Some("floppy"));
+        assert_eq!(updated.eye_squint, Some(0.35));
+        let later = serde_json::json!({"name": "Renamed"});
+        let final_cat = patch_custom_cat_at(&root.0, "my-cat", later.as_object().unwrap()).unwrap();
+        assert_eq!(final_cat.ear_shape, updated.ear_shape);
+        assert_eq!(final_cat.eye_squint, updated.eye_squint);
+        assert_eq!(try_load_custom_cats_at(&root.0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn partial_updates_share_import_lock_and_reject_invalid_fields_without_writing() {
+        let root = Catalog::new();
+        upsert_custom_cat_at(&root.0, cat("my-cat")).unwrap();
+        let before = fs::read(root.0.join("cats.json")).unwrap();
+        let patch = serde_json::json!({"earShape": "floppy"});
+        let lock = crate::character_import::acquire_lock_at(&root.0).unwrap();
+        assert!(patch_custom_cat_at(&root.0, "my-cat", patch.as_object().unwrap()).is_err());
+        drop(lock);
+        let invalid = serde_json::json!({"furColor": "url(https://example.com)"});
+        assert!(patch_custom_cat_at(&root.0, "my-cat", invalid.as_object().unwrap()).is_err());
+        assert!(patch_custom_cat_at(&root.0, "missing", patch.as_object().unwrap()).is_err());
+        assert_eq!(fs::read(root.0.join("cats.json")).unwrap(), before);
+        let builtin_patch = patch_custom_cat_at(&root.0, "black", patch.as_object().unwrap()).unwrap();
+        assert_eq!(builtin_patch.id, "black");
+        assert!(!builtin_patch.builtin);
+        assert_eq!(builtin_patch.ear_shape.as_deref(), Some("floppy"));
+    }
+
 }

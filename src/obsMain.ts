@@ -1,3 +1,5 @@
+import { CharacterLoader, type ActiveCharacter } from './characterLoader';
+import { BUILTIN_CHARACTER, CharacterStateReceiver } from './characterSync';
 import type { PadPoint } from './trackpad';
 import {
   DEFAULT_TAIL_KEY_IDS,
@@ -45,6 +47,8 @@ function parseChromaColor(raw: string | null | undefined): LiveChromaColor | nul
 }
 
 interface ObsAppSettings {
+  activeCharacterId?: string | null;
+  characterOutfits?: Record<string,string>;
   scale?: number;
   showKeyBubbles?: boolean;
   catBreed?: string;
@@ -81,6 +85,7 @@ interface ObsStateSnapshot {
   cats?: CatSkinConfig[];
   privacy?: boolean;
   gameActive?: boolean;
+  characterState?:unknown;
   tabletActive?: boolean;
   gamepadActive?: boolean;
 }
@@ -155,6 +160,8 @@ const isLiveMode = params.get('live') === '1' || params.get('live') === 'true';
 const isTauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 const overrideBg = parseChromaColor(params.get('bg'));
 const overrideBreed = params.get('breed')?.trim() || null;
+const followDesktopCharacter=!overrideBreed;
+engine.setCharacterFollower(followDesktopCharacter);
 const overrideModeRaw = params.get('mode')?.trim().toLowerCase() || null;
 const overrideMode: ObsRenderMode | null =
   overrideModeRaw === '3d' || overrideModeRaw === '3d-flat'
@@ -237,6 +244,69 @@ let currentSettings: ObsAppSettings = {
   language: 'auto',
 };
 
+const characterStatus=document.getElementById('obs-character-status')!;
+const characterError=document.getElementById('obs-character-error')!;
+const characterRetry=document.getElementById('obs-character-retry') as HTMLButtonElement;
+async function requireCharacterResponse(response:Response,resource:string):Promise<Response> {
+  if(response.ok)return response;
+  const failure: {code?:unknown;message?:unknown}|null=await response.json().catch(()=>null);
+  const code=typeof failure?.code==='string'?failure.code:`HTTP_${response.status}`;
+  throw new Error(`${resource}（${code}）`);
+}
+function characterResourceUrl(path: string): string {
+  const token = document.querySelector<HTMLMetaElement>('meta[name="kuro-obs-token"]')?.content?.trim();
+  return token ? `${path}?token=${encodeURIComponent(token)}` : path;
+}
+const characterLoader = new CharacterLoader({
+  active: async () => {
+    const id = currentSettings.activeCharacterId;
+    if (!id) return null;
+    if (isLiveMode && isTauriRuntime) {
+      await tauriInitPromise;
+      if (!tauriInvokeFn) throw new Error('人物配置 IPC 不可用');
+      return tauriInvokeFn<ActiveCharacter | null>('get_active_character');
+    }
+    const response = await requireCharacterResponse(
+      await fetch(characterResourceUrl(`/characters/${encodeURIComponent(id)}/manifest`), { cache: 'no-store' }),
+      '人物配置不可用',
+    );
+    return response.json() as Promise<ActiveCharacter>;
+  },
+  asset: async (id, revision, path) => {
+    if (isLiveMode && isTauriRuntime) {
+      await tauriInitPromise;
+      if (!tauriInvokeFn) throw new Error('人物素材 IPC 不可用');
+      return tauriInvokeFn<ArrayBuffer>('get_character_asset', { id, revision, asset: path });
+    }
+    const assetPath = path.split('/').map(encodeURIComponent).join('/');
+    const response = await requireCharacterResponse(
+      await fetch(characterResourceUrl(`/characters/${encodeURIComponent(id)}/${encodeURIComponent(revision)}/${assetPath}`), { cache: 'no-store' }),
+      '人物素材不可用',
+    );
+    return response.arrayBuffer();
+  },
+},actor=>{
+  engine.setProceduralCharacter(actor);
+  if(!actor){const cat=catList.find(c=>c.id===currentSettings.catBreed)??catList[0];engine.setCatAppearance(cat?.id??'black',cat);}
+  engine.setKeyboardConfig(overrideLayout ?? normalizeKeyboardLayout(currentSettings.keyboardLayout), overrideOrient ?? (currentSettings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat'), currentSettings.whiteKeyboard === true);
+  characterStatus.hidden=true;characterError.textContent='';
+},error=>{
+  characterError.textContent=`人物加载失败，暂时显示备用猫咪。${String(error)}。可重试，或在桌面重新导入、选择人物。`;
+  characterStatus.hidden=false;
+});
+characterRetry.addEventListener('click',async()=>{
+  characterRetry.disabled=true;
+  try {await characterLoader.sync(followDesktopCharacter&&!!currentSettings.activeCharacterId);}
+  finally {characterRetry.disabled=false;}
+});
+const characterReceiver=new CharacterStateReceiver({
+  identity:()=>!followDesktopCharacter?null:currentSettings.activeCharacterId?characterLoader.identity
+    :currentSettings.catBreed==='dafeiyu'?BUILTIN_CHARACTER:null,
+  privacy:()=>privacyActive,
+  apply:(state,age)=>engine.applyCharacterState(state,age),
+  reset:()=>engine.resetCharacterInput(),
+});
+setInterval(()=>characterReceiver.tick(),100);
 function getActiveChromaHex(): string | null {
   if (isLiveMode) {
     return CHROMA_HEX_MAP[activeChromaColor];
@@ -276,7 +346,7 @@ async function persistLiveChromaColor(nextColor: LiveChromaColor): Promise<void>
       base = await tauriInvokeFn<Record<string, unknown>>('get_settings');
       fullSettings = { ...base };
     }
-    const patchPayload = { ...base, liveChromaColor: nextColor };
+    const patchPayload = { liveChromaColor: nextColor };
     const updated = await tauriInvokeFn<ObsAppSettings & Record<string, unknown>>('update_settings', {
       patch: patchPayload,
     });
@@ -346,7 +416,7 @@ function setupLiveModeUI(): void {
 }
 
 function computeObsHeadphonesOn(activeCat: CatSkinConfig | undefined): boolean {
-  if (activeCat?.id === 'dafeiyu') return false;
+  if ((followDesktopCharacter && currentSettings.activeCharacterId) || activeCat?.id === 'dafeiyu') return false;
   const hm: ObsHeadphoneMode =
     overrideHeadphones ||
     (currentSettings.headphoneMode === 'auto' || currentSettings.headphoneMode === 'on'
@@ -358,7 +428,7 @@ function computeObsHeadphonesOn(activeCat: CatSkinConfig | undefined): boolean {
 }
 
 function computeObsTabletOn(activeCat: CatSkinConfig | undefined): boolean {
-  if (activeCat?.id === 'dafeiyu') return false;
+  if ((followDesktopCharacter && currentSettings.activeCharacterId) || activeCat?.id === 'dafeiyu') return false;
   const tm =
     overrideTablet ||
     (currentSettings.tabletMode === 'mouse' || currentSettings.tabletMode === 'tablet'
@@ -370,7 +440,7 @@ function computeObsTabletOn(activeCat: CatSkinConfig | undefined): boolean {
 }
 
 function computeObsGamepadOn(activeCat: CatSkinConfig | undefined): boolean {
-  if (activeCat?.id === 'dafeiyu') return false;
+  if ((followDesktopCharacter && currentSettings.activeCharacterId) || activeCat?.id === 'dafeiyu') return false;
   const gm =
     overrideGamepad ||
     (currentSettings.gamepadMode === 'off' || currentSettings.gamepadMode === 'on'
@@ -382,7 +452,7 @@ function computeObsGamepadOn(activeCat: CatSkinConfig | undefined): boolean {
 }
 
 function wantsObs3D(activeCat: CatSkinConfig | undefined, mode: ObsRenderMode): boolean {
-  return mode === '3d' &&
+  return !(followDesktopCharacter && currentSettings.activeCharacterId) && mode === '3d' &&
     !webglBlocked &&
     activeCat?.id !== 'dafeiyu';
 }
@@ -514,8 +584,10 @@ function applyState(): void {
   const obsBreedChanged = prevObsId !== null && prevObsId !== nextObsId;
   const allowObsHandover = currentSettings.laoWuHandover !== false && !privacyActive;
 
-  engine.setCatAppearance(nextObsId, activeCat);
-  if (!allowObsHandover || mode !== '3d' || nextObsId === 'dafeiyu' || webglBlocked) {
+  const followsCharacter = followDesktopCharacter && !!currentSettings.activeCharacterId;
+  if (!followsCharacter) engine.setCatAppearance(nextObsId, activeCat);
+  void characterLoader.sync(followsCharacter);
+  if (!allowObsHandover || !wantsObs3D(activeCat, mode)) {
     engine3d?.cancelHandover();
   } else if (
     obsBreedChanged &&
@@ -538,7 +610,7 @@ function applyState(): void {
   engine.setTrackpad(currentSettings.trackpadEnabled === true);
   engine.onTrackpad(lastPadPoints);
   engine.setKeyboardConfig(layout, orient, currentSettings.whiteKeyboard === true);
-  engine.setTailKeyConfig(tailMode, tailIds);
+  if (!followsCharacter) engine.setTailKeyConfig(tailMode, tailIds);
   engine.setRenderScale(overrideScale ?? 1.0);
   engine.setGameActive(gameActive || gpuEcoActive);
   syncObs3D(activeCat, mode, resolvedTagCollar, nameTagCfg, layout, orient, tailMode, tailIds, showBubbles);
@@ -646,9 +718,14 @@ async function connectTauriLive(): Promise<void> {
     tabletActive = Boolean(loadedTabletActive);
     gamepadActive = Boolean(loadedGamepadActive);
     resolveTauriInit();
+    characterReceiver.reconnect();
     applyState();
 
     await Promise.all([
+      listen<unknown>('kuro-character-state', (ev) => characterReceiver.receive(ev.payload)),
+      listen<{ epoch?: string }>('kuro-character-reset', (ev) => {
+        if (typeof ev.payload?.epoch === 'string') characterReceiver.invalidate(ev.payload.epoch);
+      }),
       listen<InputEvent>('kuro-input', (ev) => {
         if (ev.payload) handleInput(ev.payload);
       }),
@@ -734,8 +811,20 @@ function connectStream(): void {
     return;
   }
 
+  es.addEventListener('open', () => characterReceiver.reconnect());
+  es.addEventListener('characterReset', (ev) => {
+    try {
+      const value = JSON.parse((ev as MessageEvent).data);
+      if (typeof value.epoch === 'string') characterReceiver.invalidate(value.epoch);
+    } catch {}
+  });
+  es.addEventListener('characterState', (ev) => {
+    try { characterReceiver.receive(JSON.parse((ev as MessageEvent).data)); } catch {}
+  });
+
   let reloadScheduled = false;
   es.addEventListener('error', () => {
+    characterReceiver.disconnect();
     // In standalone browser preview (?live=1 without OBS HTTP backend), close quietly on fatal error
     if (isLiveMode && es.readyState === EventSource.CLOSED) {
       es.close();
@@ -789,6 +878,7 @@ function connectStream(): void {
         gamepadActive = snap.gamepadActive;
       }
       applyState();
+      if(snap.characterState)characterReceiver.receive(snap.characterState);
       if (typeof snap.privacy === 'boolean') {
         engine.setPrivacyMode(privacyActive);
         engine3d?.setPrivacyMode(privacyActive);

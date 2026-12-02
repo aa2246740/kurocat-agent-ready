@@ -1,3 +1,7 @@
+import { installCharacterMenu } from './characterMenu';
+import { CharacterLoader, type ActiveCharacter } from './characterLoader';
+import { BUILTIN_CHARACTER, CharacterStatePublisher } from './characterSync';
+import type { ProceduralCharacterRenderer } from './proceduralCharacterRenderer';
 import './pet.css';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -54,6 +58,8 @@ type DesktopRenderMode = '2d' | '3d';
 type HeadphoneMode = 'auto' | 'on' | 'off';
 
 interface AppSettings {
+  activeCharacterId?: string | null;
+  characterOutfits?: Record<string,string>;
   x: number | null;
   y: number | null;
   scale: number;
@@ -280,6 +286,7 @@ async function ensureInlineContextMenuMounted(): Promise<HTMLDivElement | null> 
     document.body.appendChild(tpl.content.cloneNode(true));
     menuEl = document.getElementById('context-menu') as HTMLDivElement | null;
     breedPillsEl = document.getElementById('breed-pills') as HTMLDivElement | null;
+    installCharacterMenu(invoke, (event, handler) => listen(event, handler));
     scaleSliderEl = document.getElementById('scale-slider') as HTMLInputElement | null;
     scaleValueEl = document.getElementById('scale-value') as HTMLButtonElement | null;
     opacitySliderEl = document.getElementById('opacity-slider') as HTMLInputElement | null;
@@ -319,6 +326,27 @@ const treatHudTextEl = document.getElementById('treat-hud-text') as HTMLSpanElem
 const treatHudBarFillEl = document.getElementById('treat-hud-bar-fill') as HTMLSpanElement | null;
 // Lazy-loaded 2D Canvas engine (NEVER imported or instantiated in default 3D mode -> saves JS parse/bytecode + 2D canvas surface!)
 let engine: KuroCatEngine | null = null;
+const characterStatus = document.createElement('div');
+characterStatus.className = 'character-load-status';
+document.body.append(characterStatus);
+let loadedCharacter: ProceduralCharacterRenderer | null = null;
+const characterLoader = new CharacterLoader({
+  active: () => invoke<ActiveCharacter | null>('get_active_character'),
+  asset: (id, revision, asset) => invoke<ArrayBuffer>('get_character_asset', { id, revision, asset }),
+}, actor => {
+  loadedCharacter = actor;
+  engine?.setProceduralCharacter(actor);
+  if (!actor) {
+    const cat = catList.find(c => c.id === settings.catBreed) ?? catList[0];
+    engine?.setCatAppearance(cat?.id ?? 'black', cat);
+  }
+  engine?.setKeyboardConfig(normalizeKeyboardLayout(settings.keyboardLayout), settings.keyboardOrientation, settings.whiteKeyboard === true);
+  characterStatus.textContent = '';
+}, error => {
+  characterStatus.textContent = `角色加载失败，暂时显示备用猫咪；可重新选择人物或猫咪：${String(error)}`;
+});
+
+
 let loading2dPromise: Promise<KuroCatEngine | null> | null = null;
 let dispose2dTimer: number | null = null;
 const IDLE_2D_DISPOSE_MS = 12000;
@@ -349,15 +377,18 @@ let appliedCatId: string | null = null;
 let appliedCatSkin: CatSkinConfig | null = null;
 
 function setAllPeekEdge(edge: PeekEdge): void {
-  currentPeekEdge = edge;
-  engine?.setPeekEdge(edge);
-  engine3d?.setPeekEdge(edge);
+  const next = settings.activeCharacterId ? 'none' : edge;
+  currentPeekEdge = next;
+  engine?.setPeekEdge(next);
+  engine3d?.setPeekEdge(next);
+  if (next !== edge) void invoke('set_peek_edge', { edge: 'none' }).catch(() => {});
 }
 
 function setAllPeekPreview(edge: PeekEdge): void {
-  currentPeekPreviewEdge = edge;
-  engine?.setPeekPreview(edge);
-  engine3d?.setPeekPreview(edge);
+  const next = settings.activeCharacterId ? 'none' : edge;
+  currentPeekPreviewEdge = next;
+  engine?.setPeekPreview(next);
+  engine3d?.setPeekPreview(next);
 }
 
 let lastPetSyncAt = 0;
@@ -968,7 +999,7 @@ function schedule3dDisposeIf2D(): void {
 }
 
 function shouldWearHeadphonesNow(): boolean {
-  if (settings.catBreed === 'dafeiyu') return false;
+  if (settings.activeCharacterId || settings.catBreed === 'dafeiyu') return false;
   const hm: HeadphoneMode =
     settings.headphoneMode === 'auto' || settings.headphoneMode === 'on'
       ? settings.headphoneMode
@@ -979,7 +1010,7 @@ function shouldWearHeadphonesNow(): boolean {
 }
 
 function shouldUseTabletNow(): boolean {
-  if (settings.catBreed === 'dafeiyu') return false;
+  if (settings.activeCharacterId || settings.catBreed === 'dafeiyu') return false;
   const tm =
     settings.tabletMode === 'mouse' || settings.tabletMode === 'tablet'
       ? settings.tabletMode
@@ -990,7 +1021,7 @@ function shouldUseTabletNow(): boolean {
 }
 
 function shouldUseGamepadNow(): boolean {
-  if (settings.catBreed === 'dafeiyu') return false;
+  if (settings.activeCharacterId || settings.catBreed === 'dafeiyu') return false;
   const gm =
     settings.gamepadMode === 'off' || settings.gamepadMode === 'on'
       ? settings.gamepadMode
@@ -1002,6 +1033,7 @@ function shouldUseGamepadNow(): boolean {
 
 function wants3DNow(): boolean {
   return (
+    !settings.activeCharacterId &&
     settings.renderMode !== '2d' &&
     settings.catBreed !== 'dafeiyu' &&
     !tailPickerOpen &&
@@ -1087,7 +1119,7 @@ function syncEngine2DState(): void {
 
   engine.syncPrivacyLabel();
   engine.showKeyBubbles = settings.showKeyBubbles;
-  engine.setCatAppearance(nextCatId, activeCat);
+  if (!settings.activeCharacterId) engine.setCatAppearance(nextCatId, activeCat);
   engine.setHeadphones(shouldWearHeadphonesNow());
   engine.setNameTag(
     buildNameTagConfigForCat({
@@ -1105,7 +1137,7 @@ function syncEngine2DState(): void {
   engine.setTrackpad(settings.trackpadEnabled === true);
   engine.onTrackpad(lastPadPoints);
   engine.setKeyboardConfig(kbLayout, kbOrient, settings.whiteKeyboard === true);
-  engine.setTailKeyConfig(tailMode, tailIds);
+  if (!settings.activeCharacterId) engine.setTailKeyConfig(tailMode, tailIds);
   engine.setPrivacyMode(privacyActive);
   engine.setEyeGazeMode(eyeGazeMode);
   engine.setFpsCap(fpsCapNum);
@@ -1171,6 +1203,7 @@ function ensureEngine2D(): Promise<KuroCatEngine | null> {
       }
       lastTreatFedCount2d = 0;
       engine = created;
+      if (loadedCharacter) created.setProceduralCharacter(loadedCharacter);
       syncEngine2DState();
       return created;
     })
@@ -1359,7 +1392,7 @@ function renderBreedPills(): void {
     btn.title = label;
     const accent = cat.accentColor || (cat.id === 'ragdoll' ? '#7ac7ff' : '#c8f538');
     btn.style.setProperty('--pill-accent', accent);
-    btn.classList.toggle('active', cat.id === settings.catBreed);
+    btn.classList.toggle('active', !settings.activeCharacterId && cat.id === settings.catBreed);
     breedPillsEl.appendChild(btn);
   }
 }
@@ -1457,7 +1490,7 @@ function syncMenuUI(): void {
     settings.collarColor === 'green'
       ? settings.collarColor
       : 'none';
-  const isDafeiyu = settings.catBreed === 'dafeiyu';
+  const isDafeiyu = !!settings.activeCharacterId || settings.catBreed === 'dafeiyu';
   const eyeGazeMode: 'screen' | 'window' = settings.eyeGazeMode === 'window' ? 'window' : 'screen';
   if (isDafeiyu && treatModeActive) {
     cleanupTreatModeDesktop(true);
@@ -1528,14 +1561,14 @@ function syncMenuUI(): void {
       btn.classList.toggle('active', btn.dataset.lang === langSetting);
     });
     if (tailModeBadgeEl) {
-      tailModeBadgeEl.textContent = t(`menu.tail_badge_${tailMode}`);
+      tailModeBadgeEl.textContent = settings.activeCharacterId ? '由人物包控制' : t(`menu.tail_badge_${tailMode}`);
     }
     if (tailKeysCountEl) {
-      tailKeysCountEl.textContent = t('menu.tail_keys_count', { count: tailIds.length });
+      tailKeysCountEl.textContent = settings.activeCharacterId ? '人物配置' : t('menu.tail_keys_count', { count: tailIds.length });
     }
     renderBreedPills();
 
-    const renderMode: DesktopRenderMode = settings.renderMode === '2d' ? '2d' : '3d';
+    const renderMode: DesktopRenderMode = settings.activeCharacterId || settings.renderMode === '2d' ? '2d' : '3d';
     menuEl.querySelectorAll<HTMLButtonElement>('[data-rendermode]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.rendermode === renderMode);
     });
@@ -1635,7 +1668,7 @@ function syncMenuUI(): void {
     }
 
     const headerEl = document.getElementById('menu-header');
-    if (headerEl && activeCat) {
+    if (headerEl && activeCat && !settings.activeCharacterId) {
       headerEl.textContent = formatHeaderCatName(activeCat);
       headerEl.style.color = activeCat.accentColor || '#c8f538';
     }
@@ -1668,7 +1701,8 @@ function syncMenuUI(): void {
     !draggingNow &&
     !peekingNow;
 
-  engine?.setCatAppearance(nextCatId, activeCat);
+  if (!settings.activeCharacterId) engine?.setCatAppearance(nextCatId, activeCat);
+  void characterLoader.sync(!!settings.activeCharacterId);
   if (!allowHandover || !wants3DNow()) {
     engine3d?.cancelHandover();
   } else if (
@@ -1702,7 +1736,7 @@ function syncMenuUI(): void {
   engine?.setTrackpad(settings.trackpadEnabled === true);
   engine?.onTrackpad(lastPadPoints);
   engine?.setKeyboardConfig(kbLayout, kbOrient, settings.whiteKeyboard === true);
-  engine?.setTailKeyConfig(tailMode, tailIds);
+  if (!settings.activeCharacterId) engine?.setTailKeyConfig(tailMode, tailIds);
   engine?.setEyeGazeMode(eyeGazeMode);
   engine3d?.setEyeGazeMode(eyeGazeMode);
   engine?.setFpsCap(fpsCapNum);
@@ -1911,11 +1945,18 @@ async function applySettingsPatch(patch: Partial<AppSettings>): Promise<void> {
     webgl3dUnavailable = false;
   }
   const seq = ++settingsPatchSeq;
+  const previous = settings;
   settings = { ...settings, ...patch };
   syncMenuUI();
-  const updated = await invoke<AppSettings>('update_settings', { patch: settings });
-  if (seq !== settingsPatchSeq) return;
-  settings = updated;
+  try {
+    const updated = await invoke<AppSettings>('update_settings', { patch });
+    if (seq !== settingsPatchSeq) return;
+    settings = updated;
+  } catch (error) {
+    if (seq !== settingsPatchSeq) return;
+    settings = await invoke<AppSettings>('get_settings').catch(() => previous);
+    characterStatus.textContent = `设置保存失败：${String(error)}`;
+  }
   syncMenuUI();
 }
 
@@ -2239,6 +2280,28 @@ async function triggerManualUpdateCheck(): Promise<void> {
 }
 
 async function bootstrap(): Promise<void> {
+  let restartPublisher = true;
+  let lastPublisherError = '';
+  const statePublisher = new CharacterStatePublisher(async () => {
+    const epoch = await invoke<string>('character_sync_epoch', { restart: restartPublisher });
+    restartPublisher = false;
+    return epoch;
+  }, () => {
+    const identity = settings.activeCharacterId ? characterLoader.identity : settings.catBreed === 'dafeiyu' ? BUILTIN_CHARACTER : null;
+    const state = engine?.getCharacterState();
+    return identity && state ? { identity, state } : null;
+  }, frame => invoke('publish_character_state', { frame }));
+  setInterval(() => {
+    if ((settings.obsEnabled || settings.liveCaptureEnabled) && engine?.isProcedural()) {
+      void statePublisher.tick().catch(error => {
+        const message = String(error);
+        if (message !== lastPublisherError) {
+          console.error('Character state publishing failed:', message);
+          lastPublisherError = message;
+        }
+      });
+    }
+  }, 100);
   try {
     const [loadedSettings, loadedCats, loadedVer, resolvedLoc, loadedAdmin] = await Promise.all([
       invoke<AppSettings>('get_settings'),
@@ -2475,9 +2538,16 @@ async function bootstrap(): Promise<void> {
   };
 
   await listen<AppSettings>('kuro-settings', (ev) => {
+    if (ev.payload.activeCharacterId && tailPickerOpen) closeTailPicker();
     const prevLock = lastKnownLockState;
     const prevRenderMode = settings.renderMode;
     settings = ev.payload;
+    if (settings.activeCharacterId) {
+      const wasPeeking = currentPeekEdge !== 'none';
+      setAllPeekEdge('none');
+      setAllPeekPreview('none');
+      if (wasPeeking) void invoke('set_peek_edge', { edge: 'none' }).catch(() => {});
+    }
     if (prevRenderMode === '2d' && settings.renderMode !== '2d') {
       webgl3dUnavailable = false;
     }
@@ -2499,6 +2569,10 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  await listen('kuro-characters', () => { void characterLoader.sync(!!settings.activeCharacterId); });
+  await listen<string>('kuro-character-selection-error', event => {
+    characterStatus.textContent=event.payload;
+  });
   await listen<CatSkinConfig[]>('kuro-cats', (ev) => {
     if (Array.isArray(ev.payload) && ev.payload.length > 0) {
       catList = ev.payload;
@@ -3056,6 +3130,7 @@ async function bootstrap(): Promise<void> {
   });
 
   let lastPetHover = false;
+  let lastPetHover3d = false;
   let lastBackendCursorAt = 0;
   let prevInsideWindow = false;
   let prevOverCat = false;
@@ -3123,7 +3198,7 @@ async function bootstrap(): Promise<void> {
       prevNearLocalGaze;
     if (needsWindowCursor) {
       if (active3d && engine3d) engine3d.onWindowCursor(c.relX, c.relY, c.overCat);
-      else engine?.onWindowCursor(c.relX, c.relY, c.overCat);
+      else engine?.onWindowCursor(c.relX, c.relY, engine.isProcedural() ? c.insideWindow && (!settings.clickThroughLocked || altOverride) : c.overCat);
     }
 
     prevInsideWindow = handledInside;
@@ -3132,11 +3207,15 @@ async function bootstrap(): Promise<void> {
     prevNearLocalGaze = nearLocalGaze;
 
     const interactive = !settings.clickThroughLocked || altOverride;
-    const petHover = c.overCat && interactive;
+    const petHover = (engine?.isProcedural() ? c.insideWindow && engine.proceduralHitTest(c.relX, c.relY) : c.overCat) && interactive;
     if (petHover !== lastPetHover) {
       lastPetHover = petHover;
       canvas.classList.toggle('pet-hover', petHover);
-      canvas3d.classList.toggle('pet-hover', petHover);
+    }
+    const petHover3d = c.overCat && interactive;
+    if (petHover3d !== lastPetHover3d) {
+      lastPetHover3d = petHover3d;
+      canvas3d.classList.toggle('pet-hover', petHover3d);
     }
   });
 
