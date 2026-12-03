@@ -3,13 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>KuroCat Menu</title>
+    <title>KuroCat Naiwa Menu</title>
+    <style>
+      html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+      #context-menu { visibility: hidden; opacity: 0; background: rgba(22, 24, 30, 0.97); border-radius: 13px; }
+      html.menu-ready #context-menu { visibility: visible; opacity: 1; }
+    </style>
+    <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body class="menu-window-body">
     <div id="context-menu" class="context-menu floating-side-menu tab-menu-layout scheme-a-menu">
       <!-- Top Bar -->
       <div class="menu-header-row">
-        <div class="menu-header" id="menu-header">🐈‍⬛ KuroCat 小黑猫</div>
+        <div class="menu-header" id="menu-header">KuroCat Naiwa</div>
         <div class="menu-header-actions">
           <button
             class="header-icon-btn hidden"
@@ -945,7 +951,7 @@
       <!-- Fixed Bottom Footer -->
       <div class="tab-footer">
         <button class="footer-btn" data-action="check-update" id="btn-check-update" type="button">
-          <span id="update-hint">检查更新 v5.1.7</span>
+          <span id="update-hint">检查更新 v0.5.0</span>
         </button>
         <button class="footer-btn danger" data-action="quit" data-i18n="menu.quit" type="button">退出</button>
       </div>

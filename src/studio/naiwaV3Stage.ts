@@ -2561,8 +2561,9 @@ export class NaiwaV3Stage {
     if (this.simTime <= this.mousingUntil || this.mousePressL > 0.01 || this.mousePressR > 0.01) return false;
     if (this.rightFootU > 0.01 || this.leftFootU > 0.01) return false;
     if (this.bodyUniforms.uAwakenGlow.value > 0.02 || this.awakenEnergy > 0.02 || this.awakenTier > 0) return false;
-    if (this.rightHandSpring.vel.lengthSq() > 1e-4 || this.leftHandSpring.vel.lengthSq() > 1e-4) return false;
-    if (this.mouseSpring.vel.lengthSq() > 1e-4) return false;
+    // 平稳呼吸会让手掌以 v^2 <= 0.0014 随肚皮微幅起伏，阈值设 0.01 既保留按键回弹的 60 FPS，又不阻塞空载降帧
+    if (this.rightHandSpring.vel.lengthSq() > 0.01 || this.leftHandSpring.vel.lengthSq() > 0.01) return false;
+    if (this.mouseSpring.vel.lengthSq() > 0.005) return false;
     if (Math.abs(this.sSquashY.velocity) > 0.02 || Math.abs(this.sBelly.velocity) > 0.02) return false;
     return true;
   }

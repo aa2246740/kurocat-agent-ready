@@ -183,7 +183,7 @@ html.win7-ulw-mode #render-mode-row {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: all 0.14s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .breed-pill:hover {
@@ -299,7 +299,7 @@ html.win7-ulw-mode #render-mode-row {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: all 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .lang-pills {
@@ -374,7 +374,7 @@ html.win7-ulw-mode #render-mode-row {
   padding: 4px 0;
   font-size: 11px;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .scale-pill:hover {
@@ -422,11 +422,14 @@ html.menu-window-mode {
   min-width: 0;
   max-height: none;
   border-radius: 13px;
-  background: rgba(22, 24, 30, 0.96);
+  background: rgba(22, 24, 30, 0.97);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: none;
   padding: 7px;
   overflow-y: auto;
+  contain: layout style;
 }
 
 html.win7-ulw-mode .floating-side-menu {

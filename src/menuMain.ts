@@ -1,4 +1,3 @@
-import './style.css';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -1183,6 +1182,10 @@ async function triggerManualUpdateCheck(): Promise<void> {
 }
 
 async function bootstrap(): Promise<void> {
+  // 兜底防异常导致菜单永久透明，正常路径在首屏 syncUI 后立即标记 menu-ready
+  window.setTimeout(() => {
+    document.documentElement.classList.add('menu-ready');
+  }, 600);
   if (!isWindowsPlatform()) {
     const shortcutBtn = document.getElementById('btn-desktop-shortcut');
     if (shortcutBtn) shortcutBtn.classList.add('hidden');
@@ -1839,6 +1842,7 @@ async function bootstrap(): Promise<void> {
   syncUI();
   renderFooterUpdateState();
   switchTab(activeTab);
+  document.documentElement.classList.add('menu-ready');
   resolveInitReady();
 
   if (btnBreedCollapseEl) {

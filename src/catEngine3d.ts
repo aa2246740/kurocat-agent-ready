@@ -3163,41 +3163,49 @@ export class KuroCatEngine3D {
       Math.abs(this.sHeadset.x - (this.headsetOn ? 1 : 0)) > 0.01;
 
     // Sleep particles continue drawing at the idle rate.
-    const busy =
-      (this.isNaiwaActive() && this.naiwaBridge.isBusy()) ||
-      this.elapsed - this.lastInput < 3.0 ||
-      this.elapsed - this.cursorActiveAt < 2.4 ||
-      this.isCross ||
-      this.petting ||
-      this.idleAct !== null ||
-      this.scruffAmt > 0.02 ||
-      this.dizzyAmt > 0.02 ||
-      (this.peekAmt > 0.01 && this.peekAmt < 0.99) ||
-      Math.abs(this.sPeek.v) > 0.02 ||
-      Math.abs(this.sPeekHover.v) > 0.02 ||
-      this.boopAmt > 0.02 ||
-      this.chinAmt > 0.02 ||
-      this.tailGlanceAmt > 0.02 ||
-      this.tailYowlAmt > 0.02 ||
-      this.tailRecoil > 0.02 ||
-      this.isHandoverActive() ||
-      this.studioActionPlayer.isActive() ||
-      this.studioDuo.isTransientActive() ||
-      this.desk.hasActiveVfx() ||
-      this.treatActive ||
-      this.treatPopScale > 0.01 ||
-      this.treatLickAmt > 0.01 ||
-      this.treatBlissAmt > 0.01 ||
-      this.elapsed < this.curiousUntil ||
-      (this.desk.isGamepadActive() && (this.gpInputLive || this.gpTailReach > 0.02 || this.elapsed - this.lastGamepadInput < 1.25)) ||
-      this.popups.length > 0 ||
-      this.fxList.some((fx) => fx.kind !== 'z') ||
-      (this.sleepAmt > 0.02 && this.sleepAmt < 0.98) ||
-      (this.privacyClose > 0.01 && this.privacyClose < 0.99) ||
-      (this.privacyMode && this.elapsed - this.privacyTypingAt < 0.5) ||
-      headsetSettling ||
-      Math.abs(this.sOrbitAz.v) > 0.05 ||
-      Math.abs(this.sOrbitEl.v) > 0.05;
+    const busy = this.isNaiwaActive()
+      ? (
+          this.naiwaBridge.isBusy() ||
+          this.elapsed - this.lastInput < 3.0 ||
+          this.elapsed - this.cursorActiveAt < 2.4 ||
+          (this.sleepAmt > 0.02 && this.sleepAmt < 0.98) ||
+          (this.privacyMode && this.elapsed - this.privacyTypingAt < 0.5)
+        )
+      : (
+          this.elapsed - this.lastInput < 3.0 ||
+          this.elapsed - this.cursorActiveAt < 2.4 ||
+          this.isCross ||
+          this.petting ||
+          this.idleAct !== null ||
+          this.scruffAmt > 0.02 ||
+          this.dizzyAmt > 0.02 ||
+          (this.peekAmt > 0.01 && this.peekAmt < 0.99) ||
+          Math.abs(this.sPeek.v) > 0.02 ||
+          Math.abs(this.sPeekHover.v) > 0.02 ||
+          this.boopAmt > 0.02 ||
+          this.chinAmt > 0.02 ||
+          this.tailGlanceAmt > 0.02 ||
+          this.tailYowlAmt > 0.02 ||
+          this.tailRecoil > 0.02 ||
+          this.isHandoverActive() ||
+          this.studioActionPlayer.isActive() ||
+          this.studioDuo.isTransientActive() ||
+          this.desk.hasActiveVfx() ||
+          this.treatActive ||
+          this.treatPopScale > 0.01 ||
+          this.treatLickAmt > 0.01 ||
+          this.treatBlissAmt > 0.01 ||
+          this.elapsed < this.curiousUntil ||
+          (this.desk.isGamepadActive() && (this.gpInputLive || this.gpTailReach > 0.02 || this.elapsed - this.lastGamepadInput < 1.25)) ||
+          this.popups.length > 0 ||
+          this.fxList.some((fx) => fx.kind !== 'z') ||
+          (this.sleepAmt > 0.02 && this.sleepAmt < 0.98) ||
+          (this.privacyClose > 0.01 && this.privacyClose < 0.99) ||
+          (this.privacyMode && this.elapsed - this.privacyTypingAt < 0.5) ||
+          headsetSettling ||
+          Math.abs(this.sOrbitAz.v) > 0.05 ||
+          Math.abs(this.sOrbitEl.v) > 0.05
+        );
 
     // Trigger one-time OS working-set trim & idle popup texture eviction once deeply asleep
     if (this.sleepAmt > 0.96) {
@@ -4864,9 +4872,6 @@ export class KuroCatEngine3D {
   }
 
   public onGlobalMouseMove(nx: number, ny: number): void {
-    if (this.isNaiwaActive()) {
-      this.naiwaBridge.onMouseMove(nx, ny);
-    }
     if (!this.embedded) {
       this.hasGlobalScreenCursor = true;
     }
@@ -4875,6 +4880,10 @@ export class KuroCatEngine3D {
     const jitterThreshold = this.asleep || this.sleepAmt > 0.35 ? 0.006 : 0.0028;
     if (moveDelta < jitterThreshold) {
       return;
+    }
+
+    if (this.isNaiwaActive()) {
+      this.naiwaBridge.onMouseMove(nx, ny);
     }
 
     this.lastMouseNX = nx;

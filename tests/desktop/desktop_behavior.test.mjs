@@ -756,6 +756,17 @@ async function test_v4_pet_facing_keyboard_and_multi_key_chord_limbs() {
 
   const bezMid = evalCrossLeggedFootBezier({ x: 0.07, y: 0.098, z: 0.44 }, { x: 0.69, y: 0.11, z: 0.61 }, 1, 0.5);
   assert.ok(bezMid.y > 0.16, 'Uncrossing foot trajectory must lift cleanly above keyboard bezel');
+
+  // Verify idle breathing settles so adaptive frame pacing can drop to low-power FPS
+  const { NaiwaV3Stage } = await import('../../src/studio/naiwaV3Stage.ts');
+  const idleStage = new NaiwaV3Stage({ paletteId: 'naiwa-classic', style: 'soft-sss' });
+  idleStage.keyDown('A');
+  idleStage.step(1 / 60);
+  assert.equal(idleStage.isSettled(), false);
+  idleStage.keyUp('A');
+  for (let i = 0; i < 120; i++) idleStage.step(1 / 60);
+  assert.equal(idleStage.isSettled(), true, 'Naiwa stage must settle after release despite gentle breathing');
+  idleStage.dispose();
 }
 
 const ALL_TESTS = [
