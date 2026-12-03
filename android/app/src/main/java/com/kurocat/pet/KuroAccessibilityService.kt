@@ -34,111 +34,6 @@ import java.util.Locale
  */
 class KuroAccessibilityService : AccessibilityService(), KuroPetListener {
 
-    companion object {
-        // Explicit denylist mirrored from `src-tauri/src/privacy.rs` (#163) to prevent false
-        // positives on search bars, omniboxes, OTP fields, or chat/editor inputs while NEVER
-        // suppressing combined password fields like "账号密码" / "邮箱密码" / "Account Password".
-        private val DENY_SUBSTRINGS = arrayOf(
-            "搜索",
-            "查找",
-            "地址",
-            "网址",
-            "验证码",
-            "动态码",
-            "短信",
-            "图形码",
-            "备注",
-            "标题",
-            "正文",
-            "评论",
-            "聊天",
-            "消息",
-            "search",
-            "find",
-            "address",
-            "url",
-            "captcha",
-            "otp",
-            "sms",
-            "filter",
-            "query",
-            "chat",
-            "message",
-            "comment",
-            "editor",
-            "console",
-            "terminal",
-        )
-
-        private val PASSWORD_TOKENS = setOf(
-            "password",
-            "passcode",
-            "passwd",
-            "passphrase",
-            "pwd",
-            "pin",
-        )
-
-        private val CUSTOM_PWD_CLASS_KEYWORDS = arrayOf(
-            "pwd",
-            "pass",
-            "safeedit",
-            "securityedit",
-            "pininput",
-        )
-
-        private val CUSTOM_PWD_CLASS_EXCLUDES = arrayOf(
-            "list",
-            "button",
-            "viewgroup",
-            "recycler",
-            "compass",
-            "passenger",
-        )
-
-        private val PASSWORD_WINDOW_KEYWORDS = arrayOf(
-            "支付密码",
-            "安全键盘",
-            "密码键盘",
-            "交易密码",
-            "资金密码",
-        )
-
-        private val PASSWORD_WINDOW_ASCII_KEYWORDS = arrayOf(
-            "paypwddialog",
-            "safekeyboard",
-            "pwdkeyboard",
-            "passwordkeyboard",
-        )
-
-        private val TRANSIENT_PKG_SUBSTRINGS = arrayOf(
-            "inputmethod",
-            "keyboard",
-            "gboard",
-            "sogou",
-            "baidu.input",
-            "iflytek",
-            "xunfei",
-            "systemui",
-            "autofill",
-            "honeyboard",
-            "swiftkey",
-            "wetype",
-            "qqpinyin",
-            "com.kurocat.pet",
-        )
-
-        private val NON_IME_SUFFIXES = arrayOf(
-            "time",
-            "anime",
-            "prime",
-            "crime",
-            "mime",
-            "chime",
-            "slime",
-        )
-    }
-
     private val mainHandler = Handler(Looper.getMainLooper())
     private val delayedImeRefreshRunnable = Runnable { refreshImeWindowState(force = true) }
     private val secondDelayedImeRefreshRunnable = Runnable { refreshImeWindowState(force = true) }
@@ -486,20 +381,8 @@ class KuroAccessibilityService : AccessibilityService(), KuroPetListener {
         KuroEventBus.postImeVisibilityChanged(foundImeId != -1)
     }
 
-    private fun isKnownImePackage(rawPkg: String?): Boolean {
-        if (rawPkg.isNullOrEmpty()) return false
-        val pkg = rawPkg.lowercase(Locale.ROOT)
-        if (pkg == packageName.lowercase(Locale.ROOT) || pkg.contains("systemui") || pkg.contains("autofill")) {
-            return false
-        }
-        val activeDefaultIme = refreshDefaultImePackage()
-        if (activeDefaultIme != null && pkg == activeDefaultIme) return true
-        if (TRANSIENT_PKG_SUBSTRINGS.any { pkg.contains(it) }) return true
-        val segments = pkg.split('.', '_', '-')
-        return segments.any { seg ->
-            seg == "ime" || (seg.endsWith("ime") && NON_IME_SUFFIXES.none { seg.endsWith(it) })
-        }
-    }
+    private fun isKnownImePackage(rawPkg: String?): Boolean =
+        KuroPrivacyRules.isImePackageCandidate(rawPkg, packageName, refreshDefaultImePackage())
 
     private fun safeEventSource(event: AccessibilityEvent): AccessibilityNodeInfo? = try {
         event.source
@@ -529,52 +412,11 @@ class KuroAccessibilityService : AccessibilityService(), KuroPetListener {
         }
     }
 
-    internal fun looksLikePasswordFieldLabel(raw: String?): Boolean {
-        if (raw.isNullOrBlank()) return false
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty() || trimmed.codePointCount(0, trimmed.length) > 64) {
-            return false
-        }
-        val lower = trimmed.lowercase(Locale.ROOT)
-        if (DENY_SUBSTRINGS.any { lower.contains(it) }) {
-            return false
-        }
-        if (trimmed.contains("密码") || trimmed.contains("口令")) {
-            return true
-        }
+    internal fun looksLikePasswordFieldLabel(raw: String?): Boolean =
+        KuroPrivacyRules.looksLikePasswordFieldLabel(raw)
 
-        // Split ASCII identifiers on non-alphanumeric boundaries AND camelCase transitions
-        // (mirrors `looks_like_password_field_label` in `src-tauri/src/privacy.rs`).
-        val cur = StringBuilder()
-        var prevLower = false
-        for (ch in trimmed) {
-            if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9') {
-                if (ch in 'A'..'Z' && prevLower && cur.isNotEmpty()) {
-                    if (cur.toString() in PASSWORD_TOKENS) return true
-                    cur.setLength(0)
-                }
-                prevLower = ch in 'a'..'z'
-                cur.append(if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch)
-            } else {
-                if (cur.isNotEmpty()) {
-                    if (cur.toString() in PASSWORD_TOKENS) return true
-                    cur.setLength(0)
-                }
-                prevLower = false
-            }
-        }
-        return cur.isNotEmpty() && cur.toString() in PASSWORD_TOKENS
-    }
-
-    private fun isCustomPasswordClass(className: String?): Boolean {
-        if (className.isNullOrBlank()) return false
-        val simple = className.substringAfterLast('.').lowercase(Locale.ROOT)
-        if (simple.isEmpty()) return false
-        if (CUSTOM_PWD_CLASS_EXCLUDES.any { simple.contains(it) }) {
-            return false
-        }
-        return CUSTOM_PWD_CLASS_KEYWORDS.any { simple.contains(it) }
-    }
+    private fun isCustomPasswordClass(className: String?): Boolean =
+        KuroPrivacyRules.isCustomPasswordClass(className)
 
     private fun isEligibleForSemanticPasswordCheck(
         src: AccessibilityNodeInfo,
@@ -678,19 +520,8 @@ class KuroAccessibilityService : AccessibilityService(), KuroPetListener {
         }
     }
 
-    private fun matchesPasswordWindowToken(raw: String?, checkDeny: Boolean): Boolean {
-        if (raw.isNullOrBlank()) return false
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty() || trimmed.codePointCount(0, trimmed.length) > 128) return false
-        val lower = trimmed.lowercase(Locale.ROOT)
-        if (checkDeny && (lower.contains("搜索") || lower.contains("search"))) {
-            return false
-        }
-        if (PASSWORD_WINDOW_KEYWORDS.any { trimmed.contains(it) }) {
-            return true
-        }
-        return PASSWORD_WINDOW_ASCII_KEYWORDS.any { lower.contains(it) }
-    }
+    private fun matchesPasswordWindowToken(raw: String?, checkDeny: Boolean): Boolean =
+        KuroPrivacyRules.matchesPasswordWindowToken(raw, checkDeny)
 
     private fun isPasswordWindowEvent(event: AccessibilityEvent): Boolean {
         if (event.isPassword) return true
@@ -712,17 +543,8 @@ class KuroAccessibilityService : AccessibilityService(), KuroPetListener {
     }
 
     private fun isTransientImeOrSystemEvent(event: AccessibilityEvent): Boolean {
-        val pkg = event.packageName?.toString()?.lowercase(Locale.ROOT)
-        if (!pkg.isNullOrEmpty()) {
-            if (pkg == packageName.lowercase(Locale.ROOT)) return true
-            if (TRANSIENT_PKG_SUBSTRINGS.any { pkg.contains(it) }) return true
-            val segments = pkg.split('.', '_', '-')
-            if (segments.any { seg ->
-                    seg == "ime" || (seg.endsWith("ime") && NON_IME_SUFFIXES.none { seg.endsWith(it) })
-                }
-            ) {
-                return true
-            }
+        if (KuroPrivacyRules.isTransientPackageName(event.packageName?.toString(), packageName)) {
+            return true
         }
         val cls = event.className?.toString()?.lowercase(Locale.ROOT)
         if (!cls.isNullOrEmpty()) {

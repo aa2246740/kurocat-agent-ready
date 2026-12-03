@@ -15,6 +15,43 @@ import { CastHandover, disposeSharedActorLayer } from './siameseHandover';
 import { castContact, isCastSkin } from './handoverLite/cast';
 import siameseYowl from './handoverLite/yowl.json';
 import { HandoverStage, type HandoverStageHost } from './handoverStage';
+import {
+  createEarVerletState,
+  getArchetypeAnatomy,
+  normalizeSpeciesArchetype,
+  resolveEarSpring,
+  stepEarVerletSpring,
+} from './studio/characterArchetypes.ts';
+import {
+  ActionTimelinePlayer,
+  resolveActionCatalog,
+  type CustomActionDef,
+} from './studio/actionTimeline.ts';
+import {
+  ACCESSORY_SLOTS,
+  emptyEquippedAccessories,
+  normalizeEquippedAccessories,
+  resolveAccessoryAnchor3D,
+  resolveAccessoryCatalog,
+  type AccessoryDef,
+  type EquippedAccessoriesMap,
+} from './studio/accessories.ts';
+import {
+  DuoInteractionController,
+  normalizeDuoMode,
+  shouldUseLegacyCastHandover,
+} from './studio/duoInteraction.ts';
+import {
+  buildAccessoryGroup3D,
+  buildArchetypeHeadExtras3D,
+  disposeAccessoryGroup3D,
+  ProceduralPartner3D,
+  SpritePackRenderer3D,
+  updateArchetypeHeadExtras3D,
+} from './studio/studio3d.ts';
+import type { KeyboardColorTheme } from './studio/naiwaEdition.ts';
+import { NaiwaDesktopBridge } from './studio/naiwaDesktopBridge.ts';
+import type { KeyboardProfileId, KeyboardVfxId } from './studio/keyboardStudio.ts';
 import { TREAT_FLAVORS, type TreatFlavor, type TreatPhase, type TreatStatusSnapshot } from './treatTypes';
 import {
   FurShaderSystem,
@@ -1588,6 +1625,19 @@ export class KuroCatEngine3D {
   private handoverCoalesceTimer: number | null = null;
   private pendingHandoverFrom: CatSkinConfig | null = null;
   private pendingHandoverTarget: CatSkinConfig | null = null;
+  private readonly studioActionPlayer = new ActionTimelinePlayer();
+  private studioActionCatalog = resolveActionCatalog();
+  private studioAccessoryCatalog = resolveAccessoryCatalog();
+  private studioEquipped: EquippedAccessoriesMap = emptyEquippedAccessories();
+  private readonly studioAccGroups = new Map<string, THREE.Group>();
+  private studioArchetypeHeadExtras: THREE.Group | null = null;
+  private readonly studioEarSpringL = createEarVerletState();
+  private readonly studioEarSpringR = createEarVerletState();
+  private readonly studioSprite3d = new SpritePackRenderer3D();
+  private readonly studioDuo = new DuoInteractionController();
+  private readonly studioPartner3d = new ProceduralPartner3D();
+  private studioAllSkins: CatSkinConfig[] = [];
+  private readonly naiwaBridge: NaiwaDesktopBridge;
   private readonly handleContextRestored = (): void => {
     this.applyChromaKeyState();
     this.wakeRendering();
@@ -1605,6 +1655,7 @@ export class KuroCatEngine3D {
     this.renderer.setPixelRatio(Math.min(1.25, window.devicePixelRatio || 1));
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.naiwaBridge = new NaiwaDesktopBridge(canvas);
 
     this.camera = new THREE.PerspectiveCamera(22, 1.35, 0.1, 100);
     this.desk = new KeyboardAndMouse3D(this.scene);
@@ -1746,6 +1797,8 @@ export class KuroCatEngine3D {
     // 4) Head Mount (tracks exact head center y=HEAD_CY inside continuous body mesh!)
     this.headMount.position.set(0, HEAD_CY, 0);
     this.catRoot.add(this.headMount);
+    this.catRoot.add(this.studioSprite3d.group);
+    this.scene.add(this.studioPartner3d.root);
 
     // 5) Compact Rounded KuroCat 3D Ears (snug, slightly upright triangular cat tips; dynamically reshaped per earShape!)
     this.earGeo = this.buildEarGeometry('cat');
@@ -2919,7 +2972,13 @@ export class KuroCatEngine3D {
   }
 
   public renderSnapshot(): void {
-    if (!this.disposed && !this.isContextLost()) this.renderer.render(this.scene, this.camera);
+    if (!this.disposed && !this.isContextLost()) {
+      if (this.isNaiwaActive()) {
+        this.naiwaBridge.stepAndRender(this.renderer, 1 / 60, this.showKeyBubbles, this.privacyMode);
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+    }
   }
 
   public onDesktopStageCancelled(id: number): void {
@@ -3005,6 +3064,17 @@ export class KuroCatEngine3D {
     this.cancelHandover();
     this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored);
     this.stop();
+    this.naiwaBridge.dispose();
+    this.studioSprite3d.dispose();
+    this.studioPartner3d.dispose();
+    for (const grp of this.studioAccGroups.values()) {
+      disposeAccessoryGroup3D(grp);
+    }
+    this.studioAccGroups.clear();
+    if (this.studioArchetypeHeadExtras) {
+      disposeAccessoryGroup3D(this.studioArchetypeHeadExtras);
+      this.studioArchetypeHeadExtras = null;
+    }
     this.nameTag3d.dispose();
     this.desk.dispose();
     this.scene.traverse((obj) => {
@@ -3068,8 +3138,13 @@ export class KuroCatEngine3D {
     const workStart = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
-    this.update(dt);
-    this.renderer.render(this.scene, this.camera);
+    if (this.isNaiwaActive()) {
+      this.elapsed += dt;
+      this.naiwaBridge.stepAndRender(this.renderer, dt, this.showKeyBubbles, this.privacyMode);
+    } else {
+      this.update(dt);
+      this.renderer.render(this.scene, this.camera);
+    }
 
     if (this.rafId !== frameId) return;
 
@@ -3079,6 +3154,7 @@ export class KuroCatEngine3D {
 
     // Sleep particles continue drawing at the idle rate.
     const busy =
+      (this.isNaiwaActive() && this.naiwaBridge.isBusy()) ||
       this.elapsed - this.lastInput < 3.0 ||
       this.elapsed - this.cursorActiveAt < 2.4 ||
       this.isCross ||
@@ -3095,6 +3171,9 @@ export class KuroCatEngine3D {
       this.tailYowlAmt > 0.02 ||
       this.tailRecoil > 0.02 ||
       this.isHandoverActive() ||
+      this.studioActionPlayer.isActive() ||
+      this.studioDuo.isTransientActive() ||
+      this.desk.hasActiveVfx() ||
       this.treatActive ||
       this.treatPopScale > 0.01 ||
       this.treatLickAmt > 0.01 ||
@@ -3182,6 +3261,13 @@ export class KuroCatEngine3D {
     this.clearPendingHandoverCoalesce(true);
     if (this.film) this.releaseCastHandover();
     this.currentSkin = skin;
+    const isNaiwa = skin.id === 'naiwa' || skin.id === 'naiwa-classic';
+    this.naiwaBridge.setVisible(isNaiwa);
+    if (isNaiwa) {
+      if (this.treatActive) this.stopTreatMode();
+      this.wakeRendering();
+      return;
+    }
     if (skin.id === 'dafeiyu') {
       if (this.treatActive) this.stopTreatMode();
       return;
@@ -3236,7 +3322,156 @@ export class KuroCatEngine3D {
       e.mat.uniforms.uIs3D.value = this.renderStyle === '3d' ? 1.0 : 0.0;
       e.mat.uniforms.uLimbalAmt.value = p.isDarkFur ? 0.22 : 0.56;
     }
+    this.syncStudioArchetypeExtras(skin, p);
+    this.rebuildStudioAccessories3D();
     this.wakeRendering();
+  }
+
+  private syncStudioArchetypeExtras(skin: CatSkinConfig, p: FurPalette3D): void {
+    if (this.studioArchetypeHeadExtras) {
+      this.headMount.remove(this.studioArchetypeHeadExtras);
+      disposeAccessoryGroup3D(this.studioArchetypeHeadExtras);
+      this.studioArchetypeHeadExtras = null;
+    }
+    const species = normalizeSpeciesArchetype(skin.speciesArchetype);
+    const spec = getArchetypeAnatomy(species);
+    const showCatEars = spec.earStyle === 'ears';
+    for (const e of this.ears) {
+      e.group.visible = showCatEars;
+    }
+    if (species === 'frog') {
+      for (const e of this.eyes) {
+        e.mesh.visible = false;
+        e.closedArcTube.mesh.visible = false;
+        e.squintSlitTube.mesh.visible = false;
+        e.happyArcTube.mesh.visible = false;
+      }
+      this.mouthTube.mesh.visible = false;
+      this.blepMesh.visible = false;
+    }
+    this.studioArchetypeHeadExtras = buildArchetypeHeadExtras3D(species, {
+      fur: p.fur,
+      secondary: p.light || p.fur,
+      accent: p.accent,
+      nose: p.nose || '#ee8e9e',
+      eyeTop: p.eyeTop,
+      pupil: p.pupil,
+      mouth: p.mouth || '#6b3410',
+      eyelid: skin.furSecondaryColor || p.fur,
+      mask: skin.maskColor,
+    });
+    if (this.studioArchetypeHeadExtras) {
+      this.headMount.add(this.studioArchetypeHeadExtras);
+    }
+  }
+
+  private rebuildStudioAccessories3D(): void {
+    for (const grp of this.studioAccGroups.values()) {
+      grp.parent?.remove(grp);
+      disposeAccessoryGroup3D(grp);
+    }
+    this.studioAccGroups.clear();
+    const species = normalizeSpeciesArchetype(this.currentSkin?.speciesArchetype);
+    for (const slot of ACCESSORY_SLOTS) {
+      const id = this.studioEquipped[slot];
+      const def = id ? this.studioAccessoryCatalog.get(id) : undefined;
+      if (!def) continue;
+      const anchor = resolveAccessoryAnchor3D(slot, species);
+      const grp = buildAccessoryGroup3D(def);
+      grp.position.set(anchor.pos[0], anchor.pos[1], anchor.pos[2]);
+      grp.scale.setScalar(anchor.scale);
+      if (anchor.deskBound) {
+        this.desk.deskGroup.add(grp);
+      } else if (slot === 'neck') {
+        this.catRoot.add(grp);
+      } else {
+        this.headMount.add(grp);
+      }
+      this.studioAccGroups.set(slot, grp);
+    }
+  }
+
+  public setStudioCatalog(
+    customActions?: readonly CustomActionDef[] | null,
+    customAccessories?: readonly AccessoryDef[] | null,
+    allSkins?: readonly CatSkinConfig[] | null,
+  ): void {
+    this.studioActionCatalog = resolveActionCatalog(customActions);
+    this.studioAccessoryCatalog = resolveAccessoryCatalog(customAccessories);
+    if (Array.isArray(allSkins)) {
+      this.studioAllSkins = [...allSkins];
+    }
+    this.studioEquipped = normalizeEquippedAccessories(this.studioEquipped, this.studioAccessoryCatalog);
+    this.rebuildStudioAccessories3D();
+    this.wakeRendering();
+  }
+
+  public setEquippedAccessories(raw: Partial<EquippedAccessoriesMap> | null | undefined): void {
+    this.studioEquipped = normalizeEquippedAccessories(raw, this.studioAccessoryCatalog);
+    this.rebuildStudioAccessories3D();
+    this.wakeRendering();
+  }
+
+  public setCompanionSkin(skin: CatSkinConfig | null | undefined): void {
+    const clean = skin && skin.id !== this.currentSkin?.id ? skin : null;
+    this.studioDuo.setCompanionBuddy(clean);
+    if (clean) {
+      void this.desktopStage?.begin();
+    } else if (!this.studioDuo.isTransientActive() && !this.film) {
+      void this.desktopStage?.end();
+    }
+    this.wakeRendering();
+  }
+
+  public setKeyboardTheme(profile: KeyboardProfileId, vfx: KeyboardVfxId): void {
+    this.desk.setStudioTheme(profile, vfx);
+    this.wakeRendering();
+  }
+
+  public setKeyboardColorTheme(theme: KeyboardColorTheme | null): void {
+    this.desk.setColorTheme(theme);
+    this.wakeRendering();
+  }
+
+  public stepDeterministic(dt: number): void {
+    if (this.disposed) return;
+    const stepDt = Math.min(0.05, Math.max(0.001, Number.isFinite(dt) ? dt : 1 / 30));
+    this.update(stepDt);
+    if (!this.isContextLost()) {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  public triggerCustomAction(actionId: string): boolean {
+    const clean = String(actionId || '').trim().toLowerCase();
+    const def = this.studioActionCatalog.get(clean);
+    if (!def) return false;
+    this.wake('gentle');
+    const ok = this.studioActionPlayer.trigger(def);
+    if (ok) this.wakeRendering();
+    return ok;
+  }
+
+  public triggerDuoInteraction(modeRaw: string, partnerSkinId?: string): boolean {
+    const mode = normalizeDuoMode(modeRaw);
+    let partner =
+      (partnerSkinId ? this.studioAllSkins.find((c) => c.id === partnerSkinId) : null) ??
+      this.studioDuo.getPartnerSkin() ??
+      this.studioAllSkins.find((c) => c.id !== this.currentSkin?.id && c.id !== 'dafeiyu') ??
+      null;
+    if (!partner && this.currentSkin) {
+      partner = { ...this.currentSkin, id: `${this.currentSkin.id}-twin`, name: `${this.currentSkin.name} II` };
+    }
+    if (!partner) return false;
+    this.wake('gentle');
+    this.studioDuo.startInteraction({
+      mode,
+      partnerSkin: partner,
+      swapOnComplete: false,
+    });
+    void this.desktopStage?.begin();
+    this.wakeRendering();
+    return true;
   }
 
   public setRenderStyle(style: RenderStyle3D): void {
@@ -3254,7 +3489,11 @@ export class KuroCatEngine3D {
   }
 
   public isHandoverActive(): boolean {
-    return this.film !== null || this.handoverCoalesceTimer !== null;
+    return (
+      this.film !== null ||
+      this.handoverCoalesceTimer !== null ||
+      this.studioDuo.isTransientActive()
+    );
   }
 
   private clearPendingHandoverCoalesce(endStage = false): void {
@@ -3517,14 +3756,34 @@ export class KuroCatEngine3D {
 
     const canHandover =
       !this.disposed &&
-      isCastSkin(fromSkin) &&
-      isCastSkin(nextSkin) &&
-      this.matchesCastView() &&
+      shouldUseLegacyCastHandover({
+        is3D: true,
+        matchesCastView: this.matchesCastView(),
+        prevSkin: fromSkin,
+        nextSkin,
+      }) &&
       !this.handoverInterrupted();
 
-    if (!canHandover || fromSkin.id === nextSkin.id) {
+    if (!canHandover || !fromSkin || fromSkin.id === nextSkin.id) {
       this.clearPendingHandoverCoalesce(true);
       if (this.film) this.releaseCastHandover(false, false);
+      if (
+        !this.disposed &&
+        fromSkin &&
+        fromSkin.id !== nextSkin.id &&
+        nextSkin.id !== 'dafeiyu' &&
+        fromSkin.id !== 'dafeiyu' &&
+        !this.handoverInterrupted()
+      ) {
+        this.studioDuo.startInteraction({
+          mode: 'confrontation',
+          partnerSkin: nextSkin,
+          swapOnComplete: true,
+        });
+        void this.desktopStage?.begin();
+        this.wakeRendering();
+        return;
+      }
       this.setCatSkin(nextSkin);
       this.resetSeatedRestPose();
       this.wakeRendering();
@@ -3758,6 +4017,7 @@ export class KuroCatEngine3D {
   }
 
   public setKeyboardConfig(layout: KeyboardLayoutId, orient: KeyboardOrientation, white = false): void {
+    this.naiwaBridge.setKeyboardConfig(layout, white);
     this.desk.rebuildBoard(layout, orient, white);
     this.syncDeskFloorShadows();
     this.paws.L.keyId = null;
@@ -4500,7 +4760,17 @@ export class KuroCatEngine3D {
     ];
   }
 
+  private isNaiwaActive(): boolean {
+    return this.currentSkin?.id === 'naiwa' || this.currentSkin?.id === 'naiwa-classic';
+  }
+
   public onKeyDown(vk: number, repeat = false, fromDirectClick = false): void {
+    if (this.isNaiwaActive()) {
+      this.lastInput = this.elapsed;
+      if (!this.privacyMode) this.naiwaBridge.onVkDown(vk, repeat);
+      this.wakeRendering();
+      return;
+    }
     if (this.privacyMode) {
       if (!repeat) {
         this.sSquash.kick(0.25);
@@ -4526,13 +4796,16 @@ export class KuroCatEngine3D {
       this.pokeAnnoy(0.32);
     }
 
+    const hasLongTail =
+      getArchetypeAnatomy(normalizeSpeciesArchetype(this.currentSkin?.speciesArchetype)).tailStyle !== 'none';
     const useTail =
-      this.tailKeyMode === 'custom'
+      hasLongTail &&
+      (this.tailKeyMode === 'custom'
         ? this.tailKeyIdSet.has(k.spec.id)
         : !this.isCross &&
           this.tailKeyMode !== 'off' &&
           (this.desk.isRightEdgeTailKey(k.spec.id) ||
-            (this.tailKeyMode === 'smart' && (k.spec.id === 'space' || k.spec.id === 'enter')));
+            (this.tailKeyMode === 'smart' && (k.spec.id === 'space' || k.spec.id === 'enter'))));
     if (useTail) {
       this.triggerTailKey(k.spec.id, k.spec.bubble || k.spec.label || k.spec.id);
       return;
@@ -4560,6 +4833,11 @@ export class KuroCatEngine3D {
   }
 
   public onKeyUp(vk: number): void {
+    if (this.isNaiwaActive()) {
+      this.naiwaBridge.onVkUp(vk);
+      this.wakeRendering();
+      return;
+    }
     const k = this.desk.resolveKey(vk);
     if (!k) return;
     if (this.tailTap.keyId === k.spec.id) {
@@ -4575,6 +4853,9 @@ export class KuroCatEngine3D {
   }
 
   public onGlobalMouseMove(nx: number, ny: number): void {
+    if (this.isNaiwaActive()) {
+      this.naiwaBridge.onMouseMove(nx, ny);
+    }
     if (!this.embedded) {
       this.hasGlobalScreenCursor = true;
     }
@@ -4719,6 +5000,12 @@ export class KuroCatEngine3D {
   }
 
   public onMouseDown(btn: string, point?: PadPoint): void {
+    if (this.isNaiwaActive()) {
+      this.lastInput = this.elapsed;
+      this.naiwaBridge.onMouseDown(btn);
+      this.wakeRendering();
+      return;
+    }
     if (this.desk.pad.enabled) this.desk.pad.press(point);
     this.wake('abrupt');
     this.lastMouse = this.elapsed;
@@ -6041,11 +6328,11 @@ export class KuroCatEngine3D {
         mix(baseRootY, goalRootY, peek),
         mix(baseRootZ, peekZPlane, peek),
       );
-      this.catRoot.rotation.z = mix(baseRotZ, goalRotZ, peek);
+      this.catRoot.rotation.set(0, 0, mix(baseRotZ, goalRotZ, peek));
       this.catRoot.updateMatrixWorld(true);
     } else {
       this.catRoot.position.set(baseRootX, baseRootY, baseRootZ);
-      this.catRoot.rotation.z = baseRotZ;
+      this.catRoot.rotation.set(0, 0, baseRotZ);
     }
     const scruffSwingClamped = clamp(this.scruffSwing, -1.6, 1.6);
     for (const hp of this.hindPaws) {
@@ -6217,9 +6504,19 @@ export class KuroCatEngine3D {
         ? Math.sin((1 - dizzyRem / 0.42) * Math.PI * 6) * 0.24 * (dizzyRem / 0.42)
         : 0;
 
-    this.headRot.pitch = this.sPitch.step(targetPitch, dt);
-    this.headRot.yaw = this.sYaw.step(targetYaw, dt);
-    this.headRot.roll = this.sRoll.step(targetRoll, dt) + wakeShake + this.boopShake + dizzyRecoveryShake;
+    const actStep = this.studioActionPlayer.step(dt);
+    const isFrogNow = normalizeSpeciesArchetype(this.currentSkin?.speciesArchetype) === 'frog';
+    const basePitchTarget =
+      isFrogNow && !(actStep.active && actStep.actionId === 'naiwa-deadpan-stare')
+        ? Math.min(targetPitch, 0.08)
+        : targetPitch;
+    const actPitchAdd = actStep.active ? actStep.pose.headRotX * 0.55 : 0;
+    const actYawAdd = actStep.active ? actStep.pose.headRotY : 0;
+    const actRollAdd = actStep.active ? actStep.pose.headRotZ : 0;
+
+    this.headRot.pitch = this.sPitch.step(basePitchTarget + actPitchAdd, dt);
+    this.headRot.yaw = this.sYaw.step(targetYaw + actYawAdd, dt);
+    this.headRot.roll = this.sRoll.step(targetRoll + actRollAdd, dt) + wakeShake + this.boopShake + dizzyRecoveryShake;
 
     // Deform one-piece body+head smoothly & sync headMount + optional collar!
     this.deformCatBody();
@@ -6623,7 +6920,7 @@ export class KuroCatEngine3D {
     this.tailTap.hover += (tailHoverTarget - this.tailTap.hover) * approach(34, dt);
 
     const fluffyMul = this.tailFluffy ? 1.38 : 1.0;
-    const showTail = peek < 0.50;
+    const showTail = peek < 0.50 && getArchetypeAnatomy(normalizeSpeciesArchetype(this.currentSkin?.speciesArchetype)).tailStyle !== 'none';
     this.tailLimb.fill.mesh.visible = showTail;
     for (const c of this.tailLimb.caps) c.visible = showTail;
     if (showTail) {
@@ -6965,6 +7262,178 @@ export class KuroCatEngine3D {
       } else {
         arm.paw.rotation.set(baseRx, baseRy, baseRz);
       }
+    }
+
+    // 10) Studio Customization: Declarative Action Timelines, Head-Space Verlet Ear Spring, SpritePack & Universal Duo!
+    if (actStep.active) {
+      this.catRoot.position.x += actStep.pose.bodyPosX;
+      this.catRoot.position.y += actStep.pose.bodyPosY;
+      this.catRoot.position.z += actStep.pose.bodyPosZ;
+      this.catRoot.rotation.x = actStep.pose.bodyRotX;
+      this.catRoot.rotation.y = actStep.pose.bodyRotY;
+      this.catRoot.rotation.z += actStep.pose.bodyRotZ;
+      if (this.ears.length >= 2) {
+        this.ears[0].group.rotation.z += actStep.pose.earLRotZ;
+        this.ears[1].group.rotation.z += actStep.pose.earRRotZ;
+      }
+      // Expressive paw belly-slapping / waving during custom action timelines
+      if (actStep.pose.pawLPress > 0.04 && this.arms.length >= 1) {
+        this.arms[0].paw.position.y += actStep.pose.pawLPress * 0.28;
+        this.arms[0].paw.position.z += actStep.pose.pawLPress * 0.06;
+      }
+      if (actStep.pose.pawRPress > 0.04 && this.arms.length >= 2) {
+        this.arms[1].paw.position.y += actStep.pose.pawRPress * 0.28;
+        this.arms[1].paw.position.z += actStep.pose.pawRPress * 0.06;
+      }
+    }
+    for (const ev of actStep.firedEvents) {
+      if (ev.particle === 'heart' || ev.particle === 'music-note') {
+        this.spawnFx(
+          'heart',
+          new THREE.Vector3(this.catRoot.position.x, this.catRoot.position.y + 1.45, this.catRoot.position.z + 0.25),
+          new THREE.Vector3(0, 0.42, 0.02),
+          0.22,
+          1.2,
+        );
+      } else if (ev.particle === 'sparkle' || ev.particle === 'steam') {
+        this.spawnFx(
+          'sparkle',
+          new THREE.Vector3(this.catRoot.position.x, this.catRoot.position.y + 1.42, this.catRoot.position.z + 0.25),
+          new THREE.Vector3(0, 0.34, 0.02),
+          0.22,
+          0.95,
+        );
+      } else if (ev.particle === 'anger-vein') {
+        this.lastSlam = t;
+      }
+      if (ev.sound === 'chirp') catAudio.playAgentNotice('done');
+      else if (ev.sound === 'purr') catAudio.playBoopSneeze();
+      else if (ev.sound === 'yowl') catAudio.playTailFlick(true);
+      else if (ev.sound === 'tap') catAudio.playKeyDown(0x20, 0);
+    }
+
+    const activeSpecies = normalizeSpeciesArchetype(this.currentSkin?.speciesArchetype);
+    const activeSpec = getArchetypeAnatomy(activeSpecies);
+    for (const e of this.ears) {
+      e.group.visible = activeSpec.earStyle === 'ears';
+    }
+    if (activeSpecies === 'frog') {
+      for (const e of this.eyes) {
+        e.mesh.visible = false;
+        e.closedArc.visible = false;
+        e.squintSlit.visible = false;
+        e.happyArc.visible = false;
+      }
+      this.noseMesh.visible = false;
+      this.whiskerMesh.visible = false;
+      this.eyebrowMesh.visible = false;
+      this.faceGroup.visible = false;
+      this.mouthTube.mesh.visible = false;
+      this.blepMesh.visible = false;
+      this.yawnGroup.visible = false;
+      this.yowlGroup.visible = false;
+      this.lickTongueMesh.visible = false;
+      const isLaughing =
+        (actStep.active && (actStep.actionId === 'naiwa-belly-laugh' || actStep.pose.headRotX < -0.15)) ||
+        this.chinAmt > 0.25;
+      const laughOpenAmt = isLaughing
+        ? Math.min(1, 0.48 + Math.abs(Math.sin(t * 15.0)) * 0.45 + Math.max(0, actStep.pose.bodyPosY) * 0.6)
+        : 0;
+      const squintAmt = Math.max(
+        blinkClose * 0.95,
+        this.sleepAmt * 0.95,
+        actStep.pose.eyeSquint,
+        this.currentContour.eyeSquint,
+        this.isCross ? 0.55 : 0,
+      );
+      const puffAmt =
+        (typingActive ? 0.48 : 0.12) +
+        Math.abs(Math.sin(t * 3.2)) * 0.14 +
+        Math.max(0, actStep.pose.bodyPosY) * 0.65;
+      updateArchetypeHeadExtras3D(this.studioArchetypeHeadExtras, {
+        squint: isLaughing ? Math.min(0.22, squintAmt) : squintAmt,
+        laughOpen: laughOpenAmt,
+        cheekPuff: puffAmt,
+        gazeX: this.headRot.yaw * 1.5,
+        gazeY: -this.headRot.pitch * 1.5,
+      });
+    }
+    const earSpringCfg = resolveEarSpring(this.currentSkin?.earSpring, activeSpecies);
+    if (this.ears.length >= 2) {
+      const headWorldPos = {
+        x: this.catRoot.position.x + this.headMount.position.x,
+        y: this.catRoot.position.y + this.headMount.position.y,
+      };
+      const swayL = stepEarVerletSpring(
+        this.studioEarSpringL,
+        headWorldPos,
+        this.headMount.rotation.z + this.catRoot.rotation.z,
+        earSpringCfg,
+        dt,
+        -1,
+      );
+      const swayR = stepEarVerletSpring(
+        this.studioEarSpringR,
+        headWorldPos,
+        this.headMount.rotation.z + this.catRoot.rotation.z,
+        earSpringCfg,
+        dt,
+        1,
+      );
+      this.ears[0].group.rotation.z += swayL;
+      this.ears[1].group.rotation.z += swayR;
+    }
+
+    const duoFrame = this.studioDuo.step(dt, typingActive ? 0.75 : 0);
+    if (duoFrame.completedSwapToSkin) {
+      this.setCatSkin(duoFrame.completedSwapToSkin);
+      this.resetSeatedRestPose();
+      if (!this.studioDuo.isActive()) {
+        void this.desktopStage?.end();
+      }
+    } else if (duoFrame.active) {
+      const wUnitWorld = 1.05;
+      this.catRoot.position.x += duoFrame.residentXW * wUnitWorld;
+      this.catRoot.position.y += duoFrame.residentJumpW * wUnitWorld;
+      this.catRoot.rotation.z += duoFrame.residentLeanRad;
+      if (this.ears.length >= 2 && duoFrame.residentEarFlatten > 0) {
+        this.ears[0].group.rotation.z -= duoFrame.residentEarFlatten * 0.5;
+        this.ears[1].group.rotation.z += duoFrame.residentEarFlatten * 0.5;
+      }
+      if (duoFrame.firedSound === 'yowl') catAudio.playTailFlick(true);
+      else if (duoFrame.firedSound === 'chirp') catAudio.playAgentNotice('done');
+      else if (duoFrame.firedSound === 'purr') catAudio.playBoopSneeze();
+      this.studioPartner3d.updatePose(
+        this.studioDuo.getPartnerSkin(),
+        duoFrame,
+        this.homePos,
+        wUnitWorld,
+        this.elapsed,
+        this.studioEquipped,
+        this.studioAccessoryCatalog,
+      );
+    } else {
+      this.studioPartner3d.root.visible = false;
+    }
+
+    if (this.currentSkin?.spritePack) {
+      const shown = this.studioSprite3d.update(
+        this.currentSkin.spritePack,
+        {
+          leftDown: Boolean(this.paws.L.down || actStep.pose.pawLPress > 0.4),
+          rightDown: Boolean(this.paws.R.down || actStep.pose.pawRPress > 0.4),
+          blinking: blinkClose > 0.5,
+          happy: petActive || this.chinAmt > 0.2,
+          sleeping: this.sleepAmt > 0.6,
+        },
+        this.elapsed,
+      );
+      this.bodyMesh.visible = !shown;
+      this.headMount.visible = !shown;
+    } else {
+      this.studioSprite3d.group.visible = false;
+      this.bodyMesh.visible = true;
+      this.headMount.visible = true;
     }
 
     this.syncTreatPropTransform();

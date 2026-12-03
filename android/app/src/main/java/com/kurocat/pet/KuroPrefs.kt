@@ -59,29 +59,11 @@ object KuroPrefs {
         sp(ctx).edit().putString("collar_color", norm).apply()
     }
 
-    private val VALID_TAG_MATERIALS = setOf(
-        "silver", "gold", "rose", "cobalt", "obsidian", "cream", "crimson"
-    )
+    private fun normalizeTagName(raw: String): String =
+        KuroPrivacyRules.normalizeTagName(raw)
 
-    private fun normalizeTagName(raw: String): String {
-        val cleaned = raw.trim().replace(Regex("\\s+"), " ")
-        if (cleaned.isEmpty()) return ""
-        val sb = StringBuilder()
-        var cpCount = 0
-        var i = 0
-        while (i < cleaned.length && cpCount < 8) {
-            val cp = cleaned.codePointAt(i)
-            sb.appendCodePoint(cp)
-            i += Character.charCount(cp)
-            cpCount++
-        }
-        return sb.toString()
-    }
-
-    private fun normalizeTagMaterial(raw: String?): String {
-        val norm = raw?.trim()?.lowercase() ?: "silver"
-        return if (norm in VALID_TAG_MATERIALS) norm else "silver"
-    }
+    private fun normalizeTagMaterial(raw: String?): String =
+        KuroPrivacyRules.normalizeTagMaterial(raw)
 
     private fun loadCatNameTagsJson(ctx: Context): JSONObject {
         val raw = sp(ctx).getString("cat_name_tags", null) ?: return JSONObject()
@@ -158,14 +140,57 @@ object KuroPrefs {
     }
 
     fun getLayout(ctx: Context): String =
-        when (val v = sp(ctx).getString("layout", "65")) {
-            "65", "98", "108", "macbook" -> v
-            else -> "65"
-        }
+        KuroStudioSchema.normalizeKeyboardLayout(sp(ctx).getString("layout", "65"))
 
     fun setLayout(ctx: Context, v: String) {
-        val norm = if (v in setOf("65", "98", "108", "macbook")) v else "65"
-        sp(ctx).edit().putString("layout", norm).apply()
+        sp(ctx).edit().putString("layout", KuroStudioSchema.normalizeKeyboardLayout(v)).apply()
+    }
+
+    fun getKeyboardProfile(ctx: Context): String =
+        KuroStudioSchema.normalizeKeyboardProfile(sp(ctx).getString("keyboard_profile", "classic-mech"))
+
+    fun setKeyboardProfile(ctx: Context, v: String) {
+        sp(ctx).edit().putString("keyboard_profile", KuroStudioSchema.normalizeKeyboardProfile(v)).apply()
+    }
+
+    fun getKeyboardVfx(ctx: Context): String =
+        KuroStudioSchema.normalizeKeyboardVfx(sp(ctx).getString("keyboard_vfx", "none"))
+
+    fun setKeyboardVfx(ctx: Context, v: String) {
+        sp(ctx).edit().putString("keyboard_vfx", KuroStudioSchema.normalizeKeyboardVfx(v)).apply()
+    }
+
+    fun getCompanionSkinId(ctx: Context): String? {
+        val raw = sp(ctx).getString("companion_skin_id", null)?.trim()
+        return if (raw.isNullOrEmpty() || raw.equals("none", ignoreCase = true)) null else KuroStudioSchema.sanitizeStudioId(raw)
+    }
+
+    fun setCompanionSkinId(ctx: Context, v: String?) {
+        val clean = v?.trim()
+        if (clean.isNullOrEmpty() || clean.equals("none", ignoreCase = true)) {
+            sp(ctx).edit().remove("companion_skin_id").apply()
+        } else {
+            sp(ctx).edit().putString("companion_skin_id", KuroStudioSchema.sanitizeStudioId(clean)).apply()
+        }
+    }
+
+    fun getEquippedAccessoriesJsonObject(ctx: Context): JSONObject {
+        val raw = sp(ctx).getString("equipped_accessories", null)
+        val parsed = if (raw != null) {
+            try { JSONObject(raw) } catch (_: Throwable) { JSONObject() }
+        } else JSONObject()
+        var current = KuroStudioSchema.emptyEquippedMap()
+        for (slot in KuroStudioSchema.ACCESSORY_SLOTS) {
+            val id = parsed.optString(slot, "").takeIf { it.isNotBlank() }
+            if (id != null) {
+                current = KuroStudioSchema.equipSlotExclusive(current, slot, id) ?: current
+            }
+        }
+        return JSONObject().apply {
+            for ((slot, id) in current) {
+                put(slot, id ?: JSONObject.NULL)
+            }
+        }
     }
 
     fun getOrientation(ctx: Context): String = sp(ctx).getString("orientation", "cat") ?: "cat"
@@ -268,6 +293,10 @@ object KuroPrefs {
             put("laoWuHandover", isLaoWuHandoverEnabled(ctx))
             put("treatFlavor", getTreatFlavor(ctx))
             put("keyboardLayout", getLayout(ctx))
+            put("keyboardProfile", getKeyboardProfile(ctx))
+            put("keyboardVfx", getKeyboardVfx(ctx))
+            put("companionSkinId", getCompanionSkinId(ctx) ?: JSONObject.NULL)
+            put("equippedAccessories", getEquippedAccessoriesJsonObject(ctx))
             put("keyboardOrientation", getOrientation(ctx))
             put("opacity", getOpacity(ctx).toDouble())
             put("showKeyBubbles", isShowKeyBubbles(ctx))

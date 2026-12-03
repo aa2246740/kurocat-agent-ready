@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn default_cat_breed() -> String {
-    "black".to_string()
+    "naiwa".to_string()
 }
 
 fn default_lao_wu_handover() -> bool {
@@ -507,6 +507,8 @@ pub fn normalize_keyboard_layout(raw: &str) -> String {
         "108" => "108".to_string(),
         "98" => "98".to_string(),
         "macbook" => "macbook".to_string(),
+        "split-ergo" => "split-ergo".to_string(),
+        "compact-40" => "compact-40".to_string(),
         _ => "65".to_string(),
     }
 }
@@ -663,6 +665,14 @@ pub struct AppSettings {
     pub treat_flavor: String,
     #[serde(default)]
     pub treat_fed_count: u32,
+    #[serde(default = "crate::studio::default_keyboard_profile")]
+    pub keyboard_profile: String,
+    #[serde(default = "crate::studio::default_keyboard_vfx")]
+    pub keyboard_vfx: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion_skin_id: Option<String>,
+    #[serde(default = "crate::studio::default_equipped_map")]
+    pub equipped_accessories: BTreeMap<String, Option<String>>,
 }
 
 impl Default for AppSettings {
@@ -721,6 +731,10 @@ impl Default for AppSettings {
             language: default_language(),
             treat_flavor: default_treat_flavor(),
             treat_fed_count: 0,
+            keyboard_profile: crate::studio::default_keyboard_profile(),
+            keyboard_vfx: crate::studio::default_keyboard_vfx(),
+            companion_skin_id: None,
+            equipped_accessories: crate::studio::default_equipped_map(),
         }
     }
 }
@@ -786,6 +800,25 @@ pub fn load_settings() -> AppSettings {
             parsed.language = normalize_language(&parsed.language);
             parsed.pause_hotkey = normalize_pause_hotkey(&parsed.pause_hotkey);
             parsed.treat_flavor = normalize_treat_flavor(&parsed.treat_flavor);
+            parsed.keyboard_profile = crate::studio::normalize_keyboard_profile(&parsed.keyboard_profile);
+            parsed.keyboard_vfx = crate::studio::normalize_keyboard_vfx(&parsed.keyboard_vfx);
+            if let Some(comp) = parsed.companion_skin_id.as_deref() {
+                let clean = crate::cats::sanitize_cat_id(comp);
+                if comp.trim().is_empty() || comp.trim().eq_ignore_ascii_case("none") {
+                    parsed.companion_skin_id = None;
+                } else {
+                    parsed.companion_skin_id = Some(clean);
+                }
+            }
+            let pack = crate::studio::load_studio_pack();
+            if let Ok(eq) = crate::studio::normalize_and_validate_equipped(
+                &parsed.equipped_accessories,
+                &pack.custom_accessories,
+            ) {
+                parsed.equipped_accessories = eq;
+            } else {
+                parsed.equipped_accessories = crate::studio::default_equipped_map();
+            }
             return parsed;
         }
     }

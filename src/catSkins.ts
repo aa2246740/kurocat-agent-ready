@@ -1,3 +1,12 @@
+import {
+  getArchetypeAnatomy,
+  normalizeSpeciesArchetype,
+  resolveEarSpring,
+  type EarSpringConfig,
+  type SpeciesArchetype,
+} from './studio/characterArchetypes.ts';
+import { validateSpritePack, type SpritePackConfig } from './studio/spritePackRenderer.ts';
+
 export interface CatSpot {
   part: 'head' | 'body' | 'leftArm' | 'rightArm';
   x: number;
@@ -126,6 +135,10 @@ export interface CatSkinConfig {
   blushScale?: number;
   bodyChubbiness?: number;
 
+  speciesArchetype?: SpeciesArchetype;
+  earSpring?: Partial<EarSpringConfig>;
+  spritePack?: SpritePackConfig;
+
   spots?: CatSpot[];
 }
 
@@ -172,6 +185,9 @@ export interface ResolvedSkin {
   armCreaseColor: string | null;
   accentColor: string;
   accentSideColor: string;
+  speciesArchetype: SpeciesArchetype;
+  earSpring: EarSpringConfig;
+  spritePack: SpritePackConfig | null;
   contour: CatContourResolved;
   spots: CatSpot[];
 }
@@ -181,13 +197,15 @@ function clampNum(v: number, lo: number, hi: number): number {
 }
 
 export function resolveCatContour(raw?: Partial<CatSkinConfig> | null): CatContourResolved {
-  const fsRaw = (raw?.faceShape || 'round').toLowerCase();
+  const species = normalizeSpeciesArchetype(raw?.speciesArchetype);
+  const arch = getArchetypeAnatomy(species);
+  const fsRaw = (raw?.faceShape || arch.faceShape).toLowerCase();
   const faceShape: CatFaceShape =
     fsRaw === 'square' || fsRaw === 'wide' || fsRaw === 'fox' || fsRaw === 'oval'
       ? fsRaw
       : 'round';
 
-  const esRaw = (raw?.earShape || 'cat').toLowerCase();
+  const esRaw = (raw?.earShape || arch.earShape).toLowerCase();
   const earShape: CatEarShape =
     esRaw === 'round' ||
     esRaw === 'tall' ||
@@ -204,19 +222,19 @@ export function resolveCatContour(raw?: Partial<CatSkinConfig> | null): CatConto
       ? psRaw
       : 'oval';
 
-  const nsRaw = (raw?.noseShape || 'cat').toLowerCase();
+  const nsRaw = (raw?.noseShape || arch.noseShape).toLowerCase();
   const noseShape: CatNoseShape =
     nsRaw === 'round' || nsRaw === 'wide' || nsRaw === 'small' || nsRaw === 'none'
       ? nsRaw
       : 'cat';
 
-  const msRaw = (raw?.mouthShape || 'w').toLowerCase();
+  const msRaw = (raw?.mouthShape || arch.mouthShape).toLowerCase();
   const mouthShape: CatMouthShape =
     msRaw === 'smile' || msRaw === 'flat' || msRaw === 'open' || msRaw === 'blep' || msRaw === 'none'
       ? msRaw
       : 'w';
 
-  const ebRaw = (raw?.eyebrowStyle || 'none').toLowerCase();
+  const ebRaw = (raw?.eyebrowStyle || arch.eyebrowStyle).toLowerCase();
   const eyebrowStyle: CatEyebrowStyle =
     ebRaw === 'soft' || ebRaw === 'thick' || ebRaw === 'angry' || ebRaw === 'worried'
       ? ebRaw
@@ -226,32 +244,40 @@ export function resolveCatContour(raw?: Partial<CatSkinConfig> | null): CatConto
     typeof val === 'number' && Number.isFinite(val) ? clampNum(val, lo, hi) : fallback;
 
   const defaultHeadWidth =
-    faceShape === 'square'
-      ? 1.14
-      : faceShape === 'wide'
-        ? 1.12
-        : faceShape === 'fox'
-          ? 0.98
-          : faceShape === 'oval'
-            ? 0.93
-            : 1.0;
+    raw?.faceShape !== undefined
+      ? faceShape === 'square'
+        ? 1.14
+        : faceShape === 'wide'
+          ? 1.12
+          : faceShape === 'fox'
+            ? 0.98
+            : faceShape === 'oval'
+              ? 0.93
+              : 1.0
+      : arch.headWidth;
 
   const defaultJawSquareness =
-    faceShape === 'square' ? 0.88 : faceShape === 'wide' ? 0.36 : 0.0;
+    raw?.faceShape !== undefined
+      ? faceShape === 'square'
+        ? 0.88
+        : faceShape === 'wide'
+          ? 0.36
+          : 0.0
+      : arch.jawSquareness;
 
   return {
     faceShape,
     headWidth: numOr(raw?.headWidth, 0.78, 1.32, defaultHeadWidth),
     jawSquareness: numOr(raw?.jawSquareness, 0.0, 1.0, defaultJawSquareness),
     earShape,
-    earScale: numOr(raw?.earScale, 0.55, 1.55, 1.0),
-    earSpacing: numOr(raw?.earSpacing, 0.70, 1.35, 1.0),
-    earTilt: numOr(raw?.earTilt, -0.45, 0.65, 0.0),
+    earScale: numOr(raw?.earScale, 0.55, 1.55, arch.earScale),
+    earSpacing: numOr(raw?.earSpacing, 0.70, 1.35, arch.earSpacing),
+    earTilt: numOr(raw?.earTilt, -0.45, 0.65, arch.earTilt),
     eyeSquint: numOr(raw?.eyeSquint, 0.0, 0.75, 0.0),
-    eyeScale: numOr(raw?.eyeScale, 0.55, 1.45, 1.0),
+    eyeScale: numOr(raw?.eyeScale, 0.55, 1.45, arch.eyeScale),
     eyeAspect: numOr(raw?.eyeAspect, 0.60, 1.40, 1.0),
-    eyeSpacing: numOr(raw?.eyeSpacing, 0.72, 1.35, 1.0),
-    eyeOffsetY: numOr(raw?.eyeOffsetY, -1.0, 1.0, 0.0),
+    eyeSpacing: numOr(raw?.eyeSpacing, 0.72, 1.35, arch.eyeSpacing),
+    eyeOffsetY: numOr(raw?.eyeOffsetY, -1.0, 1.0, arch.eyeOffsetY),
     eyeTilt: numOr(raw?.eyeTilt, -0.50, 0.50, 0.0),
     pupilShape,
     pupilScale: numOr(raw?.pupilScale, 0.40, 1.45, 1.0),
@@ -259,33 +285,58 @@ export function resolveCatContour(raw?: Partial<CatSkinConfig> | null): CatConto
     noseScale: numOr(raw?.noseScale, 0.50, 1.80, 1.0),
     noseOffsetY: numOr(raw?.noseOffsetY, -1.0, 1.0, 0.0),
     mouthShape,
-    mouthScale: numOr(raw?.mouthScale, 0.55, 1.70, 1.0),
+    mouthScale: numOr(raw?.mouthScale, 0.55, 1.70, arch.mouthScale),
     mouthOffsetY: numOr(raw?.mouthOffsetY, -1.0, 1.0, 0.0),
-    whiskerLength: numOr(raw?.whiskerLength, 0.0, 1.60, 1.0),
+    whiskerLength: numOr(raw?.whiskerLength, 0.0, 1.60, arch.whiskerLength),
     eyebrowStyle,
     blushAlways: Boolean(raw?.blushAlways),
     blushScale: numOr(raw?.blushScale, 0.50, 1.60, 1.0),
-    bodyChubbiness: numOr(raw?.bodyChubbiness, 0.80, 1.25, 1.0),
+    bodyChubbiness: numOr(raw?.bodyChubbiness, 0.80, 1.25, arch.bodyChubbiness),
   };
 }
 
-function parseHexLuminance(hex: string): number {
-  const m = hex.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
-  if (!m) return 0.5;
-  let h = m[1];
-  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
-  const r = parseInt(h.slice(0, 2), 16) / 255;
-  const g = parseInt(h.slice(2, 4), 16) / 255;
-  const b = parseInt(h.slice(4, 6), 16) / 255;
-  return 0.299 * r + 0.587 * g + 0.114 * b;
+function parseCssColorRgb(raw: string): [number, number, number] | null {
+  const s = (raw || '').trim();
+  const hexMatch = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (hexMatch) {
+    let h = hexMatch[1];
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+    ];
+  }
+  const rgbMatch = s.match(/^rgba?\(([^)]+)\)$/i);
+  if (!rgbMatch || s.length > 48) return null;
+  const isRgba = /^rgba\(/i.test(s);
+  const parts = rgbMatch[1].split(',').map((p) => p.trim());
+  if (parts.length !== (isRgba ? 4 : 3)) return null;
+  const rgb: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    if (!/^\d+$/.test(parts[i])) return null;
+    const v = Number(parts[i]);
+    if (!Number.isInteger(v) || v < 0 || v > 255) return null;
+    rgb.push(v);
+  }
+  if (isRgba) {
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(parts[3])) return null;
+    const alpha = Number(parts[3]);
+    if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) return null;
+  }
+  return [rgb[0], rgb[1], rgb[2]];
 }
 
 export function isLightColor(hex: string): boolean {
-  return parseHexLuminance(hex) > 0.48;
+  const rgb = parseCssColorRgb(hex);
+  if (!rgb) return false;
+  const lum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+  return lum > 0.48;
 }
 
 export function resolveCustomSkin(raw: CatSkinConfig): ResolvedSkin {
-  const fur = raw.furColor || '#f2a452';
+  const furCandidate = (raw.furColor || '').trim();
+  const fur = parseCssColorRgb(furCandidate) ? furCandidate : '#f2a452';
   const darkBase = !isLightColor(fur);
   const pattern: CatPattern = raw.pattern || 'solid';
   const defaultOutline = darkBase ? null : '#524840';
@@ -353,12 +404,29 @@ export function resolveCustomSkin(raw: CatSkinConfig): ResolvedSkin {
         : (!pawIsLight ? 'rgba(216, 218, 222, 0.62)' : null),
     accentColor: raw.accentColor || '#d2f244',
     accentSideColor: raw.accentSideColor || '#8cb014',
+    speciesArchetype: normalizeSpeciesArchetype(raw.speciesArchetype),
+    earSpring: resolveEarSpring(raw.earSpring, normalizeSpeciesArchetype(raw.speciesArchetype)),
+    spritePack: (() => {
+      if (!raw.spritePack) return null;
+      const check = validateSpritePack(raw.spritePack);
+      return check.ok ? check.value : null;
+    })(),
     contour: resolveCatContour(raw),
     spots: Array.isArray(raw.spots) ? raw.spots : [],
   };
 }
 
 export const DEFAULT_BUILTIN_CATS: CatSkinConfig[] = [
+  {
+    id: 'naiwa',
+    name: '奶蛙',
+    emoji: '🐸',
+    builtin: true,
+    furColor: '#f5c542',
+    eyeColorTop: '#6b9e78',
+    accentColor: '#d946ef',
+    accentSideColor: '#9333ea',
+  },
   {
     id: 'black',
     name: '小黑猫',

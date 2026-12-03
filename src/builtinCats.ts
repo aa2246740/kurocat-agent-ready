@@ -2,6 +2,22 @@ import type { CatSkinConfig } from './catSkins';
 
 export const BUILTIN_WEB_CATS: CatSkinConfig[] = [
   {
+    id: 'naiwa',
+    name: '奶蛙',
+    emoji: '🐸',
+    builtin: true,
+    furColor: '#f5c542',
+    furSecondaryColor: '#fae8b4',
+    eyeColorTop: '#6b9e78',
+    eyeColorBottom: '#8fc29a',
+    pupilColor: '#111613',
+    armColor: '#f5c542',
+    pawColor: '#5e5028',
+    accentColor: '#d946ef',
+    accentSideColor: '#9333ea',
+    spots: [],
+  },
+  {
     id: 'black',
     name: '小黑猫',
     emoji: '🐈‍⬛',

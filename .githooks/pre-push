@@ -1,0 +1,37 @@
+#!/bin/sh
+# KuroCat pre-push safety gate (.agent-ready/profile.json authority.gates)
+# Blocks unauthorized release tag pushes (refs/tags/v*) and destructive pushes to refs/heads/main.
+
+set -eu
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+    [ -z "${local_ref:-}" ] && continue
+
+    case "$remote_ref" in
+        refs/tags/v*)
+            if [ "${KUROCAT_ALLOW_RELEASE_TAG:-0}" != "1" ]; then
+                echo "[kurocat pre-push] BLOCKED: pushing release tag '$remote_ref' requires owner authorization (KUROCAT_ALLOW_RELEASE_TAG=1)." >&2
+                exit 1
+            fi
+            ;;
+    esac
+
+    if [ "$remote_ref" = "refs/heads/main" ]; then
+        if [ "$local_sha" = "$ZERO_SHA" ]; then
+            echo "[kurocat pre-push] BLOCKED: deleting protected branch refs/heads/main is forbidden." >&2
+            exit 1
+        fi
+        if [ -n "${remote_sha:-}" ] && [ "$remote_sha" != "$ZERO_SHA" ]; then
+            if git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+                if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+                    echo "[kurocat pre-push] BLOCKED: non-fast-forward force push to refs/heads/main is forbidden." >&2
+                    exit 1
+                fi
+            fi
+        fi
+    fi
+done
+
+exit 0

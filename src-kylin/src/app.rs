@@ -1895,6 +1895,7 @@ fn reload_and_emit_all(app: &AppHandle) {
     }
 
     let _ = app.emit("kuro-cats", cats);
+    let _ = app.emit("kuro-studio", crate::studio::load_studio_pack());
     let _ = app.emit("kuro-settings", disk_settings);
     if size_changed {
         reposition_context_menu_if_open(app);
@@ -2376,6 +2377,10 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
         "get_cats" => {
             let cats = all_cats();
             IpcReply::Json(serde_json::to_string(&cats).unwrap_or_else(|_| "[]".into()))
+        }
+        "get_studio_state" => {
+            let pack = crate::studio::load_studio_pack();
+            IpcReply::Json(serde_json::to_string(&pack).unwrap_or_else(|_| "{}".into()))
         }
         "get_app_version" => json_ok(json!(updater::CURRENT_VERSION)),
         "get_resolved_locale" => json_ok(json!(crate::i18n::detect_system_locale())),

@@ -2,6 +2,7 @@ import idleUrl from './assets/dafeiyu/notail_idle.webp';
 import blinkUrl from './assets/dafeiyu/notail_blink.webp';
 import shyUrl from './assets/dafeiyu/notail_shy.webp';
 import happyUrl from './assets/dafeiyu/notail_happy2.webp';
+import type { KeyboardLayoutId } from './keyboardLayout.ts';
 
 export interface DaFeiYuLayout {
   logicalW: number;
@@ -22,7 +23,7 @@ export interface DaFeiYuLayout {
   privacyMode: boolean;
   privacyTypingAt: number;
   is108: boolean;
-  keyboardLayout?: '65' | '98' | '108' | 'macbook';
+  keyboardLayout?: KeyboardLayoutId;
   peekAmount?: number;
 }
 

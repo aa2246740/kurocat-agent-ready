@@ -16,7 +16,9 @@ export type AgentActionKind =
   | 'tail_pat';
 
 export interface AgentCompanionEvent {
-  kind: 'status' | 'action' | 'bubble';
+  kind: 'status' | 'action' | 'bubble' | 'duo';
+  duoMode?: string;
+  partnerSkinId?: string;
   status?: AgentStatusKind | string;
   action?: AgentActionKind | string;
   source?: string;
@@ -45,6 +47,8 @@ export interface AgentCompanionTarget {
   triggerDizzyDemo?(duration?: number): void;
   triggerWakeDemo?(): void;
   triggerTailPatDemo?(): void;
+  triggerCustomAction?(actionId: string): boolean;
+  triggerDuoInteraction?(mode: string, partnerSkinId?: string): boolean;
 }
 
 // Full-keyboard coding key pools split by left/right paw for natural randomized alternation
@@ -245,6 +249,17 @@ export class AgentCompanionController {
     const is3d = this.is3DTarget();
     const ttl = Math.max(1200, Math.min(300_000, ev.ttlMs ?? 6500));
 
+    const duoModeVal = ev.kind === 'duo' ? (ev.duoMode || ev.action) : undefined;
+    if (ev.kind === 'duo' && duoModeVal) {
+      this.activeStatus = 'idle';
+      target?.triggerDuoInteraction?.(duoModeVal, ev.partnerSkinId || ev.tool);
+      if (ev.text) {
+        this.showBubble(sessionKey, displayLabel, ev.text, 'info', 'idle', false, ttl);
+      }
+      this.syncTyping();
+      return;
+    }
+
     if (ev.kind === 'action' && ev.action) {
       this.activeStatus = 'idle';
       this.dispatchAction(ev.action, target, is3d);
@@ -431,6 +446,13 @@ export class AgentCompanionController {
           window.setTimeout(() => target.onKeyUp(0x0d), 140);
         }
         break;
+      default: {
+        const customId = action.trim().toLowerCase();
+        if (customId) {
+          target.triggerCustomAction?.(customId);
+        }
+        break;
+      }
     }
   }
 

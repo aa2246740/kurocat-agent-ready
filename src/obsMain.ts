@@ -25,6 +25,18 @@ import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } fr
 import { onLocaleLoaded, setActiveLocale } from './i18n';
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
 import type { GamepadInputState } from './keyboard3d';
+import {
+  emptyEquippedAccessories,
+  type AccessoryDef,
+  type EquippedAccessoriesMap,
+} from './studio/accessories.ts';
+import type { CustomActionDef } from './studio/actionTimeline.ts';
+import {
+  normalizeKeyboardProfile,
+  normalizeKeyboardVfx,
+  type KeyboardProfileId,
+  type KeyboardVfxId,
+} from './studio/keyboardStudio.ts';
 
 type ObsRenderMode = '2d' | '3d';
 type ObsHeadphoneMode = 'auto' | 'on' | 'off';
@@ -50,6 +62,10 @@ interface ObsAppSettings {
   catBreed?: string;
   laoWuHandover?: boolean;
   keyboardLayout?: KeyboardLayoutId;
+  keyboardProfile?: KeyboardProfileId;
+  keyboardVfx?: KeyboardVfxId;
+  companionSkinId?: string | null;
+  equippedAccessories?: Partial<EquippedAccessoriesMap>;
   trackpadEnabled?: boolean;
   whiteKeyboard?: boolean;
   keyboardOrientation?: KeyboardOrientation;

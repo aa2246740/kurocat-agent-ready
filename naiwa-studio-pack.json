@@ -1,0 +1,1665 @@
+{
+  "version": "1.0.0",
+  "edition": "KuroCat · Naiwa Edition",
+  "skin": {
+    "id": "naiwa-classic",
+    "name": "魔性大奶蛙",
+    "emoji": "🐸",
+    "builtin": false,
+    "speciesArchetype": "frog",
+    "pattern": "tuxedo",
+    "furColor": "#f7d44c",
+    "furSecondaryColor": "#eab308",
+    "outlineColor": "#6b4c12",
+    "legLineColor": "rgba(107, 76, 18, 0.58)",
+    "bellyBibColor": "#fffbeb",
+    "earOuterColor": "#f7d44c",
+    "earInnerColor": "#bef264",
+    "tailColor": "#f7d44c",
+    "tailTipColor": "#eab308",
+    "eyeColorTop": "#52e024",
+    "eyeColorBottom": "#bef264",
+    "pupilColor": "#111827",
+    "pupilShape": "round",
+    "pupilScale": 0.74,
+    "eyeCatchlight": true,
+    "eyeRimColor": "rgba(54, 83, 20, 0.85)",
+    "squintColor": "#365314",
+    "noseShape": "none",
+    "mouthShape": "smile",
+    "mouthScale": 1.68,
+    "mouthColor": "#7c2d12",
+    "blushColor": "#fb7185",
+    "blushAlways": true,
+    "blushScale": 1.22,
+    "whiskerLength": 0,
+    "faceShape": "wide",
+    "headWidth": 1.28,
+    "jawSquareness": 0.34,
+    "eyeScale": 1.32,
+    "eyeSpacing": 1.22,
+    "eyeOffsetY": -0.72,
+    "bodyChubbiness": 1.24,
+    "armColor": "#eab308",
+    "pawColor": "#fde047",
+    "pawOutlineColor": "#6b4c12",
+    "accentColor": "#ffe14d",
+    "accentSideColor": "#65a30d",
+    "earSpring": {
+      "stiffness": 2.8,
+      "dragForce": 0.65,
+      "gravityPower": 0.08,
+      "center": "head"
+    },
+    "spots": [
+      {
+        "part": "body",
+        "x": 0,
+        "y": 0.24,
+        "rx": 34,
+        "ry": 30,
+        "color": "#fffbeb",
+        "opacity": 0.94
+      },
+      {
+        "part": "head",
+        "x": -0.62,
+        "y": 0.16,
+        "rx": 14,
+        "ry": 10,
+        "color": "#fde047",
+        "opacity": 0.82
+      },
+      {
+        "part": "head",
+        "x": 0.62,
+        "y": 0.16,
+        "rx": 14,
+        "ry": 10,
+        "color": "#fde047",
+        "opacity": 0.82
+      }
+    ]
+  },
+  "companionSkins": [
+    {
+      "id": "mini-naiwa",
+      "name": "校园小奶蛙",
+      "emoji": "🐣",
+      "builtin": false,
+      "speciesArchetype": "frog",
+      "pattern": "tuxedo",
+      "furColor": "#fde047",
+      "furSecondaryColor": "#facc15",
+      "outlineColor": "#713f12",
+      "legLineColor": "rgba(113, 63, 18, 0.52)",
+      "bellyBibColor": "#fefce8",
+      "earOuterColor": "#fde047",
+      "earInnerColor": "#d9f99d",
+      "tailColor": "#fde047",
+      "tailTipColor": "#facc15",
+      "eyeColorTop": "#65a30d",
+      "eyeColorBottom": "#d9f99d",
+      "pupilColor": "#0f172a",
+      "pupilShape": "round",
+      "pupilScale": 0.94,
+      "eyeCatchlight": true,
+      "eyeRimColor": "rgba(54, 83, 20, 0.80)",
+      "squintColor": "#3f6212",
+      "noseShape": "none",
+      "mouthShape": "blep",
+      "mouthScale": 1.44,
+      "mouthColor": "#7c2d12",
+      "blushColor": "#fda4af",
+      "blushAlways": true,
+      "blushScale": 1.35,
+      "whiskerLength": 0,
+      "faceShape": "wide",
+      "headWidth": 1.22,
+      "jawSquareness": 0.24,
+      "eyeScale": 1.36,
+      "eyeSpacing": 1.18,
+      "eyeOffsetY": -0.66,
+      "bodyChubbiness": 1.18,
+      "armColor": "#facc15",
+      "pawColor": "#fef08a",
+      "pawOutlineColor": "#713f12",
+      "accentColor": "#bef264",
+      "accentSideColor": "#4d7c0f",
+      "earSpring": {
+        "stiffness": 2.4,
+        "dragForce": 0.58,
+        "gravityPower": 0.1,
+        "center": "head"
+      },
+      "spots": [
+        {
+          "part": "body",
+          "x": 0,
+          "y": 0.26,
+          "rx": 30,
+          "ry": 26,
+          "color": "#fefce8",
+          "opacity": 0.95
+        }
+      ]
+    },
+    {
+      "id": "milk-frog",
+      "name": "亚马逊蓝趾牛奶蛙",
+      "emoji": "🩵",
+      "builtin": false,
+      "speciesArchetype": "frog",
+      "pattern": "bicolor",
+      "furColor": "#f1f5f9",
+      "furSecondaryColor": "#cbd5e1",
+      "outlineColor": "#334155",
+      "legLineColor": "rgba(51, 65, 85, 0.62)",
+      "maskColor": "#4a2e22",
+      "bellyBibColor": "#f8fafc",
+      "earOuterColor": "#f1f5f9",
+      "earInnerColor": "#bae6fd",
+      "tailColor": "#e2e8f0",
+      "tailTipColor": "#38bdf8",
+      "eyeColorTop": "#d97706",
+      "eyeColorBottom": "#fde047",
+      "pupilColor": "#0f172a",
+      "pupilShape": "star",
+      "pupilScale": 1.04,
+      "eyeCatchlight": true,
+      "eyeRimColor": "rgba(30, 41, 59, 0.88)",
+      "squintColor": "#1e293b",
+      "noseShape": "none",
+      "mouthShape": "smile",
+      "mouthScale": 1.52,
+      "mouthColor": "#0284c7",
+      "blushColor": "#7dd3fc",
+      "blushAlways": true,
+      "blushScale": 1.1,
+      "whiskerLength": 0,
+      "faceShape": "wide",
+      "headWidth": 1.25,
+      "jawSquareness": 0.3,
+      "eyeScale": 1.28,
+      "eyeSpacing": 1.2,
+      "eyeOffsetY": -0.68,
+      "bodyChubbiness": 1.2,
+      "armColor": "#e2e8f0",
+      "pawColor": "#38bdf8",
+      "pawOutlineColor": "#0369a1",
+      "accentColor": "#38bdf8",
+      "accentSideColor": "#0284c7",
+      "earSpring": {
+        "stiffness": 3.1,
+        "dragForce": 0.72,
+        "gravityPower": 0.05,
+        "center": "head"
+      },
+      "spots": [
+        {
+          "part": "head",
+          "x": 0,
+          "y": -0.36,
+          "rx": 28,
+          "ry": 11,
+          "color": "#4a2e22",
+          "opacity": 0.9
+        },
+        {
+          "part": "body",
+          "x": -0.44,
+          "y": -0.18,
+          "rx": 24,
+          "ry": 12,
+          "rotation": -0.25,
+          "color": "#4a2e22",
+          "opacity": 0.88
+        },
+        {
+          "part": "body",
+          "x": 0.44,
+          "y": -0.18,
+          "rx": 24,
+          "ry": 12,
+          "rotation": 0.25,
+          "color": "#4a2e22",
+          "opacity": 0.88
+        },
+        {
+          "part": "body",
+          "x": -0.38,
+          "y": 0.32,
+          "rx": 20,
+          "ry": 11,
+          "rotation": 0.2,
+          "color": "#5c3a2b",
+          "opacity": 0.84
+        },
+        {
+          "part": "body",
+          "x": 0.38,
+          "y": 0.32,
+          "rx": 20,
+          "ry": 11,
+          "rotation": -0.2,
+          "color": "#5c3a2b",
+          "opacity": 0.84
+        },
+        {
+          "part": "leftArm",
+          "x": 0.48,
+          "y": 0,
+          "rx": 9,
+          "ry": 6,
+          "color": "#4a2e22",
+          "opacity": 0.86
+        },
+        {
+          "part": "rightArm",
+          "x": 0.48,
+          "y": 0,
+          "rx": 9,
+          "ry": 6,
+          "color": "#4a2e22",
+          "opacity": 0.86
+        }
+      ]
+    },
+    {
+      "id": "naiwa-art-2d",
+      "name": "奶蛙博物馆画中蛙",
+      "emoji": "🖼️",
+      "builtin": false,
+      "speciesArchetype": "frog",
+      "furColor": "#f7d44c",
+      "eyeColorTop": "#52e024",
+      "accentColor": "#ffe14d",
+      "accentSideColor": "#65a30d",
+      "earSpring": {
+        "stiffness": 2.6,
+        "dragForce": 0.6,
+        "gravityPower": 0.06,
+        "center": "head"
+      },
+      "spritePack": {
+        "idle": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNDAgMjQwIiB3aWR0aD0iMjQwIiBoZWlnaHQ9IjI0MCI+CiAgICAgIDxlbGxpcHNlIGN4PSIxMjAiIGN5PSIxNTIiIHJ4PSI3OCIgcnk9IjcwIiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iMTY0IiByeD0iNTYiIHJ5PSI0OCIgZmlsbD0iI2ZmZmJlYiIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iOTYiIHJ4PSI3NCIgcnk9IjQ2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8Y2lyY2xlIGN4PSI4MiIgY3k9IjU4IiByPSIyNiIgZmlsbD0iI2Y3ZDQ0YyIgc3Ryb2tlPSIjNzEzZjEyIiBzdHJva2Utd2lkdGg9IjQiLz4KICAgICAgPGNpcmNsZSBjeD0iMTU4IiBjeT0iNTgiIHI9IjI2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTgiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODIiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxjaXJjbGUgY3g9IjgyIiBjeT0iNjAiIHI9IjE5IiBmaWxsPSIjNmVlNzMzIiBzdHJva2U9IiMzNjUzMTQiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iMTU4IiBjeT0iNjAiIHI9IjE5IiBmaWxsPSIjNmVlNzMzIiBzdHJva2U9IiMzNjUzMTQiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iODQiIGN5PSI2MCIgcj0iOCIgZmlsbD0iIzExMTgyNyIvPgogICAgICAgICAgIDxjaXJjbGUgY3g9IjE1NiIgY3k9IjYwIiByPSI4IiBmaWxsPSIjMTExODI3Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iODgiIGN5PSI1NCIgcj0iMy41IiBmaWxsPSIjZmZmZmZmIi8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iMTYwIiBjeT0iNTQiIHI9IjMuNSIgZmlsbD0iI2ZmZmZmZiIvPgogICAgICA8cGF0aCBkPSJNNzIgMTAyIFExMjAgMTI0IDE2OCAxMDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzQyMjAwNiIgc3Ryb2tlLXdpZHRoPSI0LjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTQiIGN5PSIxNjgiIHJ4PSIxOCIgcnk9IjEzIiBmaWxsPSIjZWFiMzA4IiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODYiIGN5PSIxNjgiIHJ4PSIxOCIgcnk9IjEzIiBmaWxsPSIjZWFiMzA4IiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICA8L3N2Zz4=",
+        "leftPaw": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNDAgMjQwIiB3aWR0aD0iMjQwIiBoZWlnaHQ9IjI0MCI+CiAgICAgIDxlbGxpcHNlIGN4PSIxMjAiIGN5PSIxNTIiIHJ4PSI3OCIgcnk9IjcwIiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iMTY0IiByeD0iNTYiIHJ5PSI0OCIgZmlsbD0iI2ZmZmJlYiIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iOTYiIHJ4PSI3NCIgcnk9IjQ2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8Y2lyY2xlIGN4PSI4MiIgY3k9IjU4IiByPSIyNiIgZmlsbD0iI2Y3ZDQ0YyIgc3Ryb2tlPSIjNzEzZjEyIiBzdHJva2Utd2lkdGg9IjQiLz4KICAgICAgPGNpcmNsZSBjeD0iMTU4IiBjeT0iNTgiIHI9IjI2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTgiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODIiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxjaXJjbGUgY3g9IjgyIiBjeT0iNjAiIHI9IjE5IiBmaWxsPSIjNmVlNzMzIiBzdHJva2U9IiMzNjUzMTQiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iMTU4IiBjeT0iNjAiIHI9IjE5IiBmaWxsPSIjNmVlNzMzIiBzdHJva2U9IiMzNjUzMTQiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iODQiIGN5PSI2MCIgcj0iOCIgZmlsbD0iIzExMTgyNyIvPgogICAgICAgICAgIDxjaXJjbGUgY3g9IjE1NiIgY3k9IjYwIiByPSI4IiBmaWxsPSIjMTExODI3Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iODgiIGN5PSI1NCIgcj0iMy41IiBmaWxsPSIjZmZmZmZmIi8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iMTYwIiBjeT0iNTQiIHI9IjMuNSIgZmlsbD0iI2ZmZmZmZiIvPgogICAgICA8cGF0aCBkPSJNNzIgMTAyIFExMjAgMTI0IDE2OCAxMDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzQyMjAwNiIgc3Ryb2tlLXdpZHRoPSI0LjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTQiIGN5PSIxOTYiIHJ4PSIxOCIgcnk9IjEzIiBmaWxsPSIjZWFiMzA4IiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODYiIGN5PSIxNjgiIHJ4PSIxOCIgcnk9IjEzIiBmaWxsPSIjZWFiMzA4IiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICA8L3N2Zz4=",
+        "rightPaw": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNDAgMjQwIiB3aWR0aD0iMjQwIiBoZWlnaHQ9IjI0MCI+CiAgICAgIDxlbGxpcHNlIGN4PSIxMjAiIGN5PSIxNTIiIHJ4PSI3OCIgcnk9IjcwIiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iMTY0IiByeD0iNTYiIHJ5PSI0OCIgZmlsbD0iI2ZmZmJlYiIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iOTYiIHJ4PSI3NCIgcnk9IjQ2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8Y2lyY2xlIGN4PSI4MiIgY3k9IjU4IiByPSIyNiIgZmlsbD0iI2Y3ZDQ0YyIgc3Ryb2tlPSIjNzEzZjEyIiBzdHJva2Utd2lkdGg9IjQiLz4KICAgICAgPGNpcmNsZSBjeD0iMTU4IiBjeT0iNTgiIHI9IjI2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTgiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODIiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxjaXJjbGUgY3g9IjgyIiBjeT0iNjAiIHI9IjE5IiBmaWxsPSIjNmVlNzMzIiBzdHJva2U9IiMzNjUzMTQiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iMTU4IiBjeT0iNjAiIHI9IjE5IiBmaWxsPSIjNmVlNzMzIiBzdHJva2U9IiMzNjUzMTQiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iODQiIGN5PSI2MCIgcj0iOCIgZmlsbD0iIzExMTgyNyIvPgogICAgICAgICAgIDxjaXJjbGUgY3g9IjE1NiIgY3k9IjYwIiByPSI4IiBmaWxsPSIjMTExODI3Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iODgiIGN5PSI1NCIgcj0iMy41IiBmaWxsPSIjZmZmZmZmIi8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iMTYwIiBjeT0iNTQiIHI9IjMuNSIgZmlsbD0iI2ZmZmZmZiIvPgogICAgICA8cGF0aCBkPSJNNzIgMTAyIFExMjAgMTI0IDE2OCAxMDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzQyMjAwNiIgc3Ryb2tlLXdpZHRoPSI0LjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTQiIGN5PSIxNjgiIHJ4PSIxOCIgcnk9IjEzIiBmaWxsPSIjZWFiMzA4IiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODYiIGN5PSIxOTYiIHJ4PSIxOCIgcnk9IjEzIiBmaWxsPSIjZWFiMzA4IiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICA8L3N2Zz4=",
+        "bothPaws": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNDAgMjQwIiB3aWR0aD0iMjQwIiBoZWlnaHQ9IjI0MCI+CiAgICAgIDxlbGxpcHNlIGN4PSIxMjAiIGN5PSIxNTIiIHJ4PSI3OCIgcnk9IjcwIiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iMTY0IiByeD0iNTYiIHJ5PSI0OCIgZmlsbD0iI2ZmZmJlYiIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iOTYiIHJ4PSI3NCIgcnk9IjQ2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8Y2lyY2xlIGN4PSI4MiIgY3k9IjU4IiByPSIyNiIgZmlsbD0iI2Y3ZDQ0YyIgc3Ryb2tlPSIjNzEzZjEyIiBzdHJva2Utd2lkdGg9IjQiLz4KICAgICAgPGNpcmNsZSBjeD0iMTU4IiBjeT0iNTgiIHI9IjI2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTgiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODIiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxjaXJjbGUgY3g9IjgyIiBjeT0iNjAiIHI9IjE5IiBmaWxsPSIjNmVlNzMzIiBzdHJva2U9IiMzNjUzMTQiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iMTU4IiBjeT0iNjAiIHI9IjE5IiBmaWxsPSIjNmVlNzMzIiBzdHJva2U9IiMzNjUzMTQiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iODQiIGN5PSI2MCIgcj0iOCIgZmlsbD0iIzExMTgyNyIvPgogICAgICAgICAgIDxjaXJjbGUgY3g9IjE1NiIgY3k9IjYwIiByPSI4IiBmaWxsPSIjMTExODI3Ii8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iODgiIGN5PSI1NCIgcj0iMy41IiBmaWxsPSIjZmZmZmZmIi8+CiAgICAgICAgICAgPGNpcmNsZSBjeD0iMTYwIiBjeT0iNTQiIHI9IjMuNSIgZmlsbD0iI2ZmZmZmZiIvPgogICAgICA8cGF0aCBkPSJNNzIgMTAyIFExMjAgMTI0IDE2OCAxMDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzQyMjAwNiIgc3Ryb2tlLXdpZHRoPSI0LjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTQiIGN5PSIxOTYiIHJ4PSIxOCIgcnk9IjEzIiBmaWxsPSIjZWFiMzA4IiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODYiIGN5PSIxOTYiIHJ4PSIxOCIgcnk9IjEzIiBmaWxsPSIjZWFiMzA4IiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICA8L3N2Zz4=",
+        "blink": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNDAgMjQwIiB3aWR0aD0iMjQwIiBoZWlnaHQ9IjI0MCI+CiAgICAgIDxlbGxpcHNlIGN4PSIxMjAiIGN5PSIxNTIiIHJ4PSI3OCIgcnk9IjcwIiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iMTY0IiByeD0iNTYiIHJ5PSI0OCIgZmlsbD0iI2ZmZmJlYiIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iOTYiIHJ4PSI3NCIgcnk9IjQ2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8Y2lyY2xlIGN4PSI4MiIgY3k9IjU4IiByPSIyNiIgZmlsbD0iI2Y3ZDQ0YyIgc3Ryb2tlPSIjNzEzZjEyIiBzdHJva2Utd2lkdGg9IjQiLz4KICAgICAgPGNpcmNsZSBjeD0iMTU4IiBjeT0iNTgiIHI9IjI2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTgiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODIiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxsaW5lIHgxPSI2NiIgeTE9IjYyIiB4Mj0iOTgiIHkyPSI2MiIgc3Ryb2tlPSIjMWYyOTM3IiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICAgICA8bGluZSB4MT0iMTQyIiB5MT0iNjIiIHgyPSIxNzQiIHkyPSI2MiIgc3Ryb2tlPSIjMWYyOTM3IiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICA8cGF0aCBkPSJNNzIgMTAyIFExMjAgMTI0IDE2OCAxMDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzQyMjAwNiIgc3Ryb2tlLXdpZHRoPSI0LjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTQiIGN5PSIxNjgiIHJ4PSIxOCIgcnk9IjEzIiBmaWxsPSIjZWFiMzA4IiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODYiIGN5PSIxNjgiIHJ4PSIxOCIgcnk9IjEzIiBmaWxsPSIjZWFiMzA4IiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICA8L3N2Zz4=",
+        "happy": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNDAgMjQwIiB3aWR0aD0iMjQwIiBoZWlnaHQ9IjI0MCI+CiAgICAgIDxlbGxpcHNlIGN4PSIxMjAiIGN5PSIxNTIiIHJ4PSI3OCIgcnk9IjcwIiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iMTY0IiByeD0iNTYiIHJ5PSI0OCIgZmlsbD0iI2ZmZmJlYiIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iOTYiIHJ4PSI3NCIgcnk9IjQ2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8Y2lyY2xlIGN4PSI4MiIgY3k9IjU4IiByPSIyNiIgZmlsbD0iI2Y3ZDQ0YyIgc3Ryb2tlPSIjNzEzZjEyIiBzdHJva2Utd2lkdGg9IjQiLz4KICAgICAgPGNpcmNsZSBjeD0iMTU4IiBjeT0iNTgiIHI9IjI2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTgiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODIiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxwYXRoIGQ9Ik02NiA2NiBRODIgNDggOTggNjYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzFmMjkzNyIgc3Ryb2tlLXdpZHRoPSI1IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICAgICAgICAgICA8cGF0aCBkPSJNMTQyIDY2IFExNTggNDggMTc0IDY2IiBmaWxsPSJub25lIiBzdHJva2U9IiMxZjI5MzciIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgICAgIDxwYXRoIGQ9Ik03NCAxMDIgUTEyMCAxNDQgMTY2IDEwMiBaIiBmaWxsPSIjZTExZDQ4IiBzdHJva2U9IiM0YzA1MTkiIHN0cm9rZS13aWR0aD0iMy41Ii8+CiAgICAgICAgIDxlbGxpcHNlIGN4PSIxMjAiIGN5PSIxMTgiIHJ4PSIyMiIgcnk9IjkiIGZpbGw9IiNmYjcxODUiLz4KICAgICAgPGVsbGlwc2UgY3g9IjU0IiBjeT0iMTY4IiByeD0iMTgiIHJ5PSIxMyIgZmlsbD0iI2VhYjMwOCIgc3Ryb2tlPSIjNzEzZjEyIiBzdHJva2Utd2lkdGg9IjMuNSIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTg2IiBjeT0iMTY4IiByeD0iMTgiIHJ5PSIxMyIgZmlsbD0iI2VhYjMwOCIgc3Ryb2tlPSIjNzEzZjEyIiBzdHJva2Utd2lkdGg9IjMuNSIvPgogICAgPC9zdmc+",
+        "sleep": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNDAgMjQwIiB3aWR0aD0iMjQwIiBoZWlnaHQ9IjI0MCI+CiAgICAgIDxlbGxpcHNlIGN4PSIxMjAiIGN5PSIxNTIiIHJ4PSI3OCIgcnk9IjcwIiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iMTY0IiByeD0iNTYiIHJ5PSI0OCIgZmlsbD0iI2ZmZmJlYiIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iOTYiIHJ4PSI3NCIgcnk9IjQ2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8Y2lyY2xlIGN4PSI4MiIgY3k9IjU4IiByPSIyNiIgZmlsbD0iI2Y3ZDQ0YyIgc3Ryb2tlPSIjNzEzZjEyIiBzdHJva2Utd2lkdGg9IjQiLz4KICAgICAgPGNpcmNsZSBjeD0iMTU4IiBjeT0iNTgiIHI9IjI2IiBmaWxsPSIjZjdkNDRjIiBzdHJva2U9IiM3MTNmMTIiIHN0cm9rZS13aWR0aD0iNCIvPgogICAgICA8ZWxsaXBzZSBjeD0iNTgiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxlbGxpcHNlIGN4PSIxODIiIGN5PSIxMDIiIHJ4PSIxNiIgcnk9IjExIiBmaWxsPSIjZmNhNWE1IiBvcGFjaXR5PSIwLjY1Ii8+CiAgICAgIDxsaW5lIHgxPSI2NiIgeTE9IjYyIiB4Mj0iOTgiIHkyPSI2MiIgc3Ryb2tlPSIjMWYyOTM3IiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICAgICA8bGluZSB4MT0iMTQyIiB5MT0iNjIiIHgyPSIxNzQiIHkyPSI2MiIgc3Ryb2tlPSIjMWYyOTM3IiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTIwIiBjeT0iMTA1IiByeD0iOSIgcnk9IjYiIGZpbGw9IiNiZTEyM2MiLz4KICAgICAgPGVsbGlwc2UgY3g9IjU0IiBjeT0iMTY4IiByeD0iMTgiIHJ5PSIxMyIgZmlsbD0iI2VhYjMwOCIgc3Ryb2tlPSIjNzEzZjEyIiBzdHJva2Utd2lkdGg9IjMuNSIvPgogICAgICA8ZWxsaXBzZSBjeD0iMTg2IiBjeT0iMTY4IiByeD0iMTgiIHJ5PSIxMyIgZmlsbD0iI2VhYjMwOCIgc3Ryb2tlPSIjNzEzZjEyIiBzdHJva2Utd2lkdGg9IjMuNSIvPgogICAgPC9zdmc+",
+        "anchor": [
+          0.5,
+          0.92
+        ],
+        "slots": {
+          "head_top": [
+            0,
+            -0.78
+          ],
+          "eyes": [
+            0,
+            -0.62
+          ],
+          "neck": [
+            0,
+            -0.36
+          ]
+        }
+      }
+    },
+    {
+      "id": "sprout-pond-naiwa",
+      "name": "荷塘嫩芽奶蛙",
+      "emoji": "🌿",
+      "builtin": false,
+      "speciesArchetype": "frog",
+      "pattern": "tuxedo",
+      "furColor": "#a3e635",
+      "furSecondaryColor": "#65a30d",
+      "outlineColor": "#365314",
+      "legLineColor": "rgba(54, 83, 20, 0.58)",
+      "bellyBibColor": "#f7fee7",
+      "earOuterColor": "#a3e635",
+      "earInnerColor": "#fef08a",
+      "tailColor": "#a3e635",
+      "tailTipColor": "#65a30d",
+      "eyeColorTop": "#fde047",
+      "eyeColorBottom": "#bef264",
+      "pupilColor": "#111827",
+      "pupilShape": "round",
+      "pupilScale": 0.78,
+      "eyeCatchlight": true,
+      "eyeRimColor": "rgba(26, 46, 5, 0.85)",
+      "squintColor": "#365314",
+      "noseShape": "none",
+      "mouthShape": "smile",
+      "mouthScale": 1.65,
+      "mouthColor": "#365314",
+      "blushColor": "#fda4af",
+      "blushAlways": true,
+      "blushScale": 1.2,
+      "whiskerLength": 0,
+      "faceShape": "wide",
+      "headWidth": 1.28,
+      "jawSquareness": 0.32,
+      "eyeScale": 1.34,
+      "eyeSpacing": 1.22,
+      "eyeOffsetY": -0.72,
+      "bodyChubbiness": 1.24,
+      "armColor": "#84cc16",
+      "pawColor": "#bef264",
+      "pawOutlineColor": "#365314",
+      "accentColor": "#bef264",
+      "accentSideColor": "#4d7c0f",
+      "earSpring": {
+        "stiffness": 2.8,
+        "dragForce": 0.65,
+        "gravityPower": 0.08,
+        "center": "head"
+      },
+      "spots": [
+        {
+          "part": "body",
+          "x": 0,
+          "y": 0.24,
+          "rx": 34,
+          "ry": 30,
+          "color": "#f7fee7",
+          "opacity": 0.94
+        }
+      ]
+    }
+  ],
+  "customActions": [
+    {
+      "id": "naiwa-belly-laugh",
+      "name": "捧腹颠肚魔性狂笑",
+      "durationMs": 760,
+      "loop": true,
+      "maxCycles": 5,
+      "priority": 26,
+      "tracks": {
+        "bodyPosY": [
+          {
+            "atMs": 0,
+            "value": 0,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 140,
+            "value": 0.38,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 280,
+            "value": -0.06,
+            "easing": "easeIn"
+          },
+          {
+            "atMs": 440,
+            "value": 0.42,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 600,
+            "value": -0.04,
+            "easing": "easeIn"
+          },
+          {
+            "atMs": 760,
+            "value": 0,
+            "easing": "easeOut"
+          }
+        ],
+        "bodyRotX": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 190,
+            "value": -0.09,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 460,
+            "value": -0.11,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 760,
+            "value": 0,
+            "easing": "easeIn"
+          }
+        ],
+        "bodyRotZ": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 190,
+            "value": 0.18,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 520,
+            "value": -0.18,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 760,
+            "value": 0
+          }
+        ],
+        "headRotX": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 160,
+            "value": -0.25,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 360,
+            "value": -0.12,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 540,
+            "value": -0.26,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 760,
+            "value": 0,
+            "easing": "easeIn"
+          }
+        ],
+        "headRotZ": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 220,
+            "value": -0.22,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 540,
+            "value": 0.22,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 760,
+            "value": 0
+          }
+        ],
+        "pawLPress": [
+          {
+            "atMs": 0,
+            "value": 0.2
+          },
+          {
+            "atMs": 150,
+            "value": 1
+          },
+          {
+            "atMs": 320,
+            "value": 0.15
+          },
+          {
+            "atMs": 500,
+            "value": 1
+          },
+          {
+            "atMs": 760,
+            "value": 0
+          }
+        ],
+        "pawRPress": [
+          {
+            "atMs": 0,
+            "value": 0.9
+          },
+          {
+            "atMs": 180,
+            "value": 0.15
+          },
+          {
+            "atMs": 380,
+            "value": 1
+          },
+          {
+            "atMs": 580,
+            "value": 0.2
+          },
+          {
+            "atMs": 760,
+            "value": 0
+          }
+        ],
+        "eyeSquint": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 160,
+            "value": 0.04
+          },
+          {
+            "atMs": 620,
+            "value": 0.04
+          },
+          {
+            "atMs": 760,
+            "value": 0
+          }
+        ]
+      },
+      "events": [
+        {
+          "atMs": 120,
+          "particle": "sparkle",
+          "sound": "chirp",
+          "count": 6
+        },
+        {
+          "atMs": 420,
+          "particle": "music-note",
+          "sound": "tap",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "naiwa-deadpan-stare",
+      "name": "死鱼眼直勾勾盯人",
+      "durationMs": 2200,
+      "loop": false,
+      "priority": 28,
+      "tracks": {
+        "bodyPosZ": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 480,
+            "value": 0.44,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 1780,
+            "value": 0.44
+          },
+          {
+            "atMs": 2200,
+            "value": 0,
+            "easing": "easeInOut"
+          }
+        ],
+        "bodyPosY": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 480,
+            "value": -0.06,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 1780,
+            "value": -0.06
+          },
+          {
+            "atMs": 2200,
+            "value": 0
+          }
+        ],
+        "headRotX": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 460,
+            "value": 0.14,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 1800,
+            "value": 0.14
+          },
+          {
+            "atMs": 2200,
+            "value": 0
+          }
+        ],
+        "headRotZ": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 520,
+            "value": 0.16,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 1300,
+            "value": -0.1,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 1820,
+            "value": 0.12,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 2200,
+            "value": 0
+          }
+        ],
+        "eyeSquint": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 320,
+            "value": 0.68,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 1920,
+            "value": 0.68
+          },
+          {
+            "atMs": 2200,
+            "value": 0,
+            "easing": "easeIn"
+          }
+        ]
+      },
+      "events": [
+        {
+          "atMs": 420,
+          "particle": "anger-vein",
+          "sound": "yowl",
+          "count": 2
+        },
+        {
+          "atMs": 1350,
+          "particle": "steam",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "id": "naiwa-dizzy-spin",
+      "name": "奶蛙晃晕转圈圈",
+      "durationMs": 920,
+      "loop": true,
+      "maxCycles": 4,
+      "priority": 30,
+      "tracks": {
+        "bodyRotY": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 230,
+            "value": 0.68,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 460,
+            "value": 0,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 690,
+            "value": -0.68,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 920,
+            "value": 0,
+            "easing": "easeInOut"
+          }
+        ],
+        "bodyRotZ": [
+          {
+            "atMs": 0,
+            "value": 0.24
+          },
+          {
+            "atMs": 230,
+            "value": 0
+          },
+          {
+            "atMs": 460,
+            "value": -0.24
+          },
+          {
+            "atMs": 690,
+            "value": 0
+          },
+          {
+            "atMs": 920,
+            "value": 0.24
+          }
+        ],
+        "bodyPosX": [
+          {
+            "atMs": 0,
+            "value": -0.16
+          },
+          {
+            "atMs": 460,
+            "value": 0.16,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 920,
+            "value": -0.16,
+            "easing": "easeInOut"
+          }
+        ],
+        "bodyPosY": [
+          {
+            "atMs": 0,
+            "value": 0.05
+          },
+          {
+            "atMs": 230,
+            "value": 0.24,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 460,
+            "value": 0.04
+          },
+          {
+            "atMs": 690,
+            "value": 0.24,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 920,
+            "value": 0.05
+          }
+        ],
+        "headRotZ": [
+          {
+            "atMs": 0,
+            "value": -0.32
+          },
+          {
+            "atMs": 460,
+            "value": 0.32,
+            "easing": "easeInOut"
+          },
+          {
+            "atMs": 920,
+            "value": -0.32,
+            "easing": "easeInOut"
+          }
+        ],
+        "pawLPress": [
+          {
+            "atMs": 0,
+            "value": 0.85
+          },
+          {
+            "atMs": 460,
+            "value": 0.1
+          },
+          {
+            "atMs": 920,
+            "value": 0.85
+          }
+        ],
+        "pawRPress": [
+          {
+            "atMs": 0,
+            "value": 0.1
+          },
+          {
+            "atMs": 460,
+            "value": 0.85
+          },
+          {
+            "atMs": 920,
+            "value": 0.1
+          }
+        ]
+      },
+      "events": [
+        {
+          "atMs": 200,
+          "particle": "sparkle",
+          "sound": "chirp",
+          "count": 5
+        },
+        {
+          "atMs": 660,
+          "particle": "sparkle",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "naiwa-campus-standee",
+      "name": "高校奶蛙立牌摇",
+      "durationMs": 1100,
+      "loop": true,
+      "maxCycles": 3,
+      "priority": 22,
+      "tracks": {
+        "bodyPosX": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 260,
+            "value": -0.26,
+            "easing": "linear"
+          },
+          {
+            "atMs": 560,
+            "value": 0.26,
+            "easing": "linear"
+          },
+          {
+            "atMs": 820,
+            "value": 0,
+            "easing": "easeOut"
+          },
+          {
+            "atMs": 1100,
+            "value": 0
+          }
+        ],
+        "bodyRotZ": [
+          {
+            "atMs": 0,
+            "value": 0
+          },
+          {
+            "atMs": 260,
+            "value": 0.2
+          },
+          {
+            "atMs": 560,
+            "value": -0.2
+          },
+          {
+            "atMs": 820,
+            "value": 0
+          },
+          {
+            "atMs": 1100,
+            "value": 0
+          }
+        ],
+        "eyeSquint": [
+          {
+            "atMs": 0,
+            "value": 0.15
+          },
+          {
+            "atMs": 800,
+            "value": 0.52
+          },
+          {
+            "atMs": 1100,
+            "value": 0.15
+          }
+        ]
+      },
+      "events": [
+        {
+          "atMs": 820,
+          "particle": "heart",
+          "sound": "tap",
+          "count": 3
+        }
+      ]
+    }
+  ],
+  "customAccessories": [
+    {
+      "id": "naiwa-beret-gold",
+      "name": "奶蛙艺术馆金星贝雷帽",
+      "slot": "head_top",
+      "steam": false,
+      "primitives": [
+        {
+          "kind": "sphere",
+          "color": "#65a30d",
+          "pos": [
+            0.05,
+            0.07,
+            0
+          ],
+          "rot": [
+            0,
+            0,
+            -0.2
+          ],
+          "scale": [
+            0.32,
+            0.12,
+            0.3
+          ]
+        },
+        {
+          "kind": "cylinder",
+          "color": "#3f6212",
+          "pos": [
+            0,
+            0.018,
+            0
+          ],
+          "scale": [
+            0.24,
+            0.032,
+            0.24
+          ]
+        },
+        {
+          "kind": "cylinder",
+          "color": "#365314",
+          "pos": [
+            0.06,
+            0.155,
+            0
+          ],
+          "scale": [
+            0.022,
+            0.055,
+            0.022
+          ]
+        },
+        {
+          "kind": "sphere",
+          "color": "#fde047",
+          "pos": [
+            -0.12,
+            0.08,
+            0.21
+          ],
+          "scale": [
+            0.042,
+            0.042,
+            0.024
+          ]
+        },
+        {
+          "kind": "cone",
+          "color": "#facc15",
+          "pos": [
+            -0.12,
+            0.11,
+            0.22
+          ],
+          "scale": [
+            0.03,
+            0.05,
+            0.02
+          ]
+        }
+      ]
+    },
+    {
+      "id": "naiwa-goggle-shades",
+      "name": "魔性蛙眼炫彩墨镜",
+      "slot": "eyes",
+      "steam": false,
+      "primitives": [
+        {
+          "kind": "torus",
+          "color": "#a3e635",
+          "pos": [
+            -0.26,
+            0.06,
+            0.06
+          ],
+          "scale": [
+            0.14,
+            0.14,
+            0.036
+          ]
+        },
+        {
+          "kind": "torus",
+          "color": "#a3e635",
+          "pos": [
+            0.26,
+            0.06,
+            0.06
+          ],
+          "scale": [
+            0.14,
+            0.14,
+            0.036
+          ]
+        },
+        {
+          "kind": "sphere",
+          "color": "#1e1b4b",
+          "pos": [
+            -0.26,
+            0.06,
+            0.055
+          ],
+          "scale": [
+            0.125,
+            0.125,
+            0.022
+          ],
+          "opacity": 0.88
+        },
+        {
+          "kind": "sphere",
+          "color": "#1e1b4b",
+          "pos": [
+            0.26,
+            0.06,
+            0.055
+          ],
+          "scale": [
+            0.125,
+            0.125,
+            0.022
+          ],
+          "opacity": 0.88
+        },
+        {
+          "kind": "box",
+          "color": "#fde047",
+          "pos": [
+            0,
+            0.07,
+            0.065
+          ],
+          "scale": [
+            0.24,
+            0.028,
+            0.025
+          ]
+        },
+        {
+          "kind": "box",
+          "color": "#ffffff",
+          "pos": [
+            -0.29,
+            0.09,
+            0.076
+          ],
+          "rot": [
+            0,
+            0,
+            0.35
+          ],
+          "scale": [
+            0.06,
+            0.022,
+            0.01
+          ]
+        },
+        {
+          "kind": "box",
+          "color": "#ffffff",
+          "pos": [
+            0.23,
+            0.09,
+            0.076
+          ],
+          "rot": [
+            0,
+            0,
+            0.35
+          ],
+          "scale": [
+            0.06,
+            0.022,
+            0.01
+          ]
+        }
+      ]
+    },
+    {
+      "id": "naiwa-sea-salt-bib",
+      "name": "海盐奶黄口水巾",
+      "slot": "neck",
+      "steam": false,
+      "primitives": [
+        {
+          "kind": "torus",
+          "color": "#38bdf8",
+          "pos": [
+            0,
+            0.01,
+            -0.03
+          ],
+          "rot": [
+            1.5707963267948966,
+            0,
+            0
+          ],
+          "scale": [
+            0.35,
+            0.33,
+            0.09
+          ]
+        },
+        {
+          "kind": "cone",
+          "color": "#bae6fd",
+          "pos": [
+            0,
+            -0.1,
+            0.25
+          ],
+          "rot": [
+            3.141592653589793,
+            0,
+            0
+          ],
+          "scale": [
+            0.16,
+            0.18,
+            0.04
+          ]
+        },
+        {
+          "kind": "sphere",
+          "color": "#fde047",
+          "pos": [
+            0,
+            -0.04,
+            0.27
+          ],
+          "scale": [
+            0.045,
+            0.045,
+            0.035
+          ]
+        },
+        {
+          "kind": "sphere",
+          "color": "#84cc16",
+          "pos": [
+            0,
+            -0.12,
+            0.265
+          ],
+          "scale": [
+            0.028,
+            0.028,
+            0.024
+          ]
+        }
+      ]
+    },
+    {
+      "id": "naiwa-lemon-tea",
+      "name": "手打暴打柠檬茶",
+      "slot": "desk_left",
+      "steam": false,
+      "primitives": [
+        {
+          "kind": "cylinder",
+          "color": "#ecfccb",
+          "pos": [
+            0,
+            0.135,
+            0
+          ],
+          "scale": [
+            0.112,
+            0.25,
+            0.112
+          ],
+          "opacity": 0.86
+        },
+        {
+          "kind": "cylinder",
+          "color": "#bef264",
+          "pos": [
+            0,
+            0.105,
+            0
+          ],
+          "scale": [
+            0.098,
+            0.17,
+            0.098
+          ],
+          "opacity": 0.92
+        },
+        {
+          "kind": "cylinder",
+          "color": "#65a30d",
+          "pos": [
+            -0.02,
+            0.09,
+            0.04
+          ],
+          "rot": [
+            0.45,
+            0.2,
+            0.3
+          ],
+          "scale": [
+            0.065,
+            0.018,
+            0.065
+          ]
+        },
+        {
+          "kind": "cylinder",
+          "color": "#84cc16",
+          "pos": [
+            0.03,
+            0.15,
+            -0.02
+          ],
+          "rot": [
+            -0.35,
+            0,
+            -0.4
+          ],
+          "scale": [
+            0.062,
+            0.018,
+            0.062
+          ]
+        },
+        {
+          "kind": "box",
+          "color": "#ffffff",
+          "pos": [
+            -0.03,
+            0.17,
+            0.03
+          ],
+          "rot": [
+            0.2,
+            0.4,
+            0.1
+          ],
+          "scale": [
+            0.042,
+            0.042,
+            0.042
+          ],
+          "opacity": 0.78
+        },
+        {
+          "kind": "box",
+          "color": "#ffffff",
+          "pos": [
+            0.03,
+            0.12,
+            0.04
+          ],
+          "rot": [
+            -0.3,
+            0.2,
+            0.2
+          ],
+          "scale": [
+            0.038,
+            0.038,
+            0.038
+          ],
+          "opacity": 0.78
+        },
+        {
+          "kind": "cylinder",
+          "color": "#fde047",
+          "pos": [
+            0,
+            0.262,
+            0
+          ],
+          "scale": [
+            0.118,
+            0.022,
+            0.118
+          ]
+        },
+        {
+          "kind": "cylinder",
+          "color": "#4d7c0f",
+          "pos": [
+            0.025,
+            0.31,
+            0
+          ],
+          "rot": [
+            0,
+            0,
+            -0.16
+          ],
+          "scale": [
+            0.02,
+            0.17,
+            0.02
+          ]
+        },
+        {
+          "kind": "torus",
+          "color": "#facc15",
+          "pos": [
+            0,
+            0.14,
+            0
+          ],
+          "rot": [
+            1.5707963267948966,
+            0,
+            0
+          ],
+          "scale": [
+            0.114,
+            0.114,
+            0.03
+          ]
+        }
+      ]
+    },
+    {
+      "id": "naiwa-sea-salt-cap",
+      "name": "海盐芝士奶盖杯",
+      "slot": "desk_right",
+      "steam": true,
+      "primitives": [
+        {
+          "kind": "cylinder",
+          "color": "#7dd3fc",
+          "pos": [
+            0,
+            0.125,
+            0
+          ],
+          "scale": [
+            0.11,
+            0.22,
+            0.11
+          ],
+          "opacity": 0.9
+        },
+        {
+          "kind": "cylinder",
+          "color": "#fffbeb",
+          "pos": [
+            0,
+            0.225,
+            0
+          ],
+          "scale": [
+            0.112,
+            0.065,
+            0.112
+          ]
+        },
+        {
+          "kind": "sphere",
+          "color": "#ffffff",
+          "pos": [
+            0,
+            0.255,
+            0
+          ],
+          "scale": [
+            0.108,
+            0.048,
+            0.108
+          ]
+        },
+        {
+          "kind": "cylinder",
+          "color": "#0284c7",
+          "pos": [
+            -0.02,
+            0.3,
+            0.01
+          ],
+          "rot": [
+            0,
+            0,
+            0.14
+          ],
+          "scale": [
+            0.018,
+            0.16,
+            0.018
+          ]
+        },
+        {
+          "kind": "sphere",
+          "color": "#4a2e22",
+          "pos": [
+            -0.035,
+            0.275,
+            0.035
+          ],
+          "scale": [
+            0.018,
+            0.018,
+            0.018
+          ]
+        },
+        {
+          "kind": "sphere",
+          "color": "#4a2e22",
+          "pos": [
+            0.035,
+            0.272,
+            0.025
+          ],
+          "scale": [
+            0.016,
+            0.016,
+            0.016
+          ]
+        },
+        {
+          "kind": "sphere",
+          "color": "#fde047",
+          "pos": [
+            0,
+            0.28,
+            -0.03
+          ],
+          "scale": [
+            0.02,
+            0.02,
+            0.02
+          ]
+        },
+        {
+          "kind": "torus",
+          "color": "#38bdf8",
+          "pos": [
+            0,
+            0.19,
+            0
+          ],
+          "rot": [
+            1.5707963267948966,
+            0,
+            0
+          ],
+          "scale": [
+            0.113,
+            0.113,
+            0.024
+          ]
+        }
+      ]
+    },
+    {
+      "id": "naiwa-big-enter",
+      "name": "奶蛙解压大回车键",
+      "slot": "desk_right",
+      "steam": false,
+      "primitives": [
+        {
+          "kind": "box",
+          "color": "#713f12",
+          "pos": [
+            0,
+            0.024,
+            0
+          ],
+          "scale": [
+            0.28,
+            0.045,
+            0.22
+          ]
+        },
+        {
+          "kind": "box",
+          "color": "#fde047",
+          "pos": [
+            0,
+            0.082,
+            0
+          ],
+          "scale": [
+            0.24,
+            0.095,
+            0.185
+          ]
+        },
+        {
+          "kind": "box",
+          "color": "#84cc16",
+          "pos": [
+            0,
+            0.132,
+            0
+          ],
+          "scale": [
+            0.21,
+            0.022,
+            0.155
+          ]
+        },
+        {
+          "kind": "box",
+          "color": "#ffffff",
+          "pos": [
+            0.05,
+            0.146,
+            -0.01
+          ],
+          "scale": [
+            0.022,
+            0.008,
+            0.075
+          ]
+        },
+        {
+          "kind": "box",
+          "color": "#ffffff",
+          "pos": [
+            0,
+            0.146,
+            0.025
+          ],
+          "scale": [
+            0.11,
+            0.008,
+            0.022
+          ]
+        },
+        {
+          "kind": "cone",
+          "color": "#ffffff",
+          "pos": [
+            -0.065,
+            0.146,
+            0.025
+          ],
+          "rot": [
+            0,
+            0,
+            1.5707963267948966
+          ],
+          "scale": [
+            0.024,
+            0.036,
+            0.012
+          ]
+        }
+      ]
+    }
+  ],
+  "equippedAccessories": {
+    "head_top": "naiwa-beret-gold",
+    "eyes": "naiwa-goggle-shades",
+    "neck": "naiwa-sea-salt-bib",
+    "desk_left": "naiwa-lemon-tea",
+    "desk_right": "naiwa-sea-salt-cap"
+  },
+  "keyboardTheme": {
+    "layout": "65",
+    "profile": "crystal-pudding",
+    "vfx": "ripple-shockwave",
+    "paletteId": "naiwa-avocado-pudding"
+  },
+  "keyRotations": [
+    {
+      "id": "lalt",
+      "r": 12,
+      "rx": 3.9,
+      "ry": 3.65
+    },
+    {
+      "id": "lctrl",
+      "r": 22,
+      "rx": 5,
+      "ry": 3.75
+    },
+    {
+      "id": "space",
+      "r": 30,
+      "rx": 6.2,
+      "ry": 3.88
+    },
+    {
+      "id": "enter",
+      "r": -30,
+      "rx": 8.28,
+      "ry": 3.88
+    },
+    {
+      "id": "rctrl",
+      "r": -22,
+      "rx": 9.5,
+      "ry": 3.75
+    },
+    {
+      "id": "ralt",
+      "r": -12,
+      "rx": 10.6,
+      "ry": 3.65
+    }
+  ]
+}

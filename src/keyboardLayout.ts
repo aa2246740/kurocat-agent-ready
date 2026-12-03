@@ -1,9 +1,9 @@
-import { MACBOOK_LAYOUT } from './macbookLayout';
+import { MACBOOK_LAYOUT } from './macbookLayout.ts';
 
-export type KeyboardLayoutId = '65' | '98' | '108' | 'macbook';
+export type KeyboardLayoutId = '65' | '98' | '108' | 'macbook' | 'split-ergo' | 'compact-40';
 
 export function isKeyboardLayoutId(raw: unknown): raw is KeyboardLayoutId {
-  return raw === '65' || raw === '98' || raw === '108' || raw === 'macbook';
+  return raw === '65' || raw === '98' || raw === '108' || raw === 'macbook' || raw === 'split-ergo' || raw === 'compact-40';
 }
 
 export function normalizeKeyboardLayout(raw: unknown): KeyboardLayoutId {
@@ -19,8 +19,51 @@ export interface KeySpec {
   rowSpan?: number; // vertical span in key units (defaults to 1; 2 for Numpad + and Numpad Enter)
   uStart: number; // horizontal unit column start
   uWidth: number; // width in standard 1U key units
+  /** Optional key rotation in degrees (keymap-drawer rule: any non-zero `r` MUST provide finite `rx` and `ry` pivots). */
+  r?: number;
+  rx?: number;
+  ry?: number;
   accent?: 'orange' | 'mod' | 'normal';
   vkCodes: number[];
+}
+
+export function validateKeySpecRotation(
+  key: Partial<KeySpec>,
+): { ok: true } | { ok: false; error: string } {
+  if (key.r === undefined || key.r === 0) {
+    return { ok: true };
+  }
+  if (typeof key.r !== 'number' || !Number.isFinite(key.r) || Math.abs(key.r) > 75) {
+    return {
+      ok: false,
+      error: `Key '${key.id ?? '?'}' rotation r must be a finite angle within -75..=75 degrees.`,
+    };
+  }
+  if (
+    typeof key.rx !== 'number' ||
+    !Number.isFinite(key.rx) ||
+    typeof key.ry !== 'number' ||
+    !Number.isFinite(key.ry)
+  ) {
+    return {
+      ok: false,
+      error: `Key '${key.id ?? '?'}' has non-zero rotation r=${key.r} without explicit finite pivot coordinates rx and ry.`,
+    };
+  }
+  return { ok: true };
+}
+
+export function validateKeyboardLayoutDef(
+  layout: KeyboardLayoutDef,
+): { ok: true } | { ok: false; error: string } {
+  if (!layout || !Array.isArray(layout.keys) || layout.keys.length === 0) {
+    return { ok: false, error: 'Keyboard layout keys must be a non-empty array.' };
+  }
+  for (const key of layout.keys) {
+    const check = validateKeySpecRotation(key);
+    if (!check.ok) return check;
+  }
+  return { ok: true };
 }
 
 export interface KeyboardLayoutDef {
@@ -403,6 +446,113 @@ export const KEYBOARD_KEYS_98: KeySpec[] = [
 
 export const KEYBOARD_KEYS = KEYBOARD_KEYS_65;
 
+
+// Split ergonomic columnar 42-key layout (Corne/Ergodox style) with angled halves & explicit rx/ry thumb pivots
+export const KEYBOARD_KEYS_SPLIT_ERGO: KeySpec[] = [
+  // Left half (columns 0..5, gentle -6 deg inward ergonomic splay around left cluster center rx=3.0, ry=1.5)
+  { id: 'tab', label: '↹', bubble: 'Tab', row: 0, rowY: 0.20, uStart: 0.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, accent: 'mod', vkCodes: [0x09, 0x1b] },
+  { id: 'q', label: 'Q', bubble: 'Q', row: 0, rowY: 0.12, uStart: 1.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, vkCodes: [0x51, 0x31] },
+  { id: 'w', label: 'W', bubble: 'W', row: 0, rowY: 0.02, uStart: 2.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, accent: 'orange', vkCodes: [0x57, 0x32] },
+  { id: 'e', label: 'E', bubble: 'E', row: 0, rowY: -0.05, uStart: 3.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, vkCodes: [0x45, 0x33] },
+  { id: 'r', label: 'R', bubble: 'R', row: 0, rowY: 0.02, uStart: 4.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, vkCodes: [0x52, 0x34] },
+  { id: 't', label: 'T', bubble: 'T', row: 0, rowY: 0.10, uStart: 5.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, vkCodes: [0x54, 0x35] },
+
+  { id: 'caps', label: 'Esc', bubble: 'Esc', row: 1, rowY: 1.20, uStart: 0.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, accent: 'mod', vkCodes: [0x14, 0xc0] },
+  { id: 'a', label: 'A', bubble: 'A', row: 1, rowY: 1.12, uStart: 1.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, accent: 'orange', vkCodes: [0x41] },
+  { id: 's', label: 'S', bubble: 'S', row: 1, rowY: 1.02, uStart: 2.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, accent: 'orange', vkCodes: [0x53] },
+  { id: 'd', label: 'D', bubble: 'D', row: 1, rowY: 0.95, uStart: 3.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, accent: 'orange', vkCodes: [0x44] },
+  { id: 'f', label: 'F', bubble: 'F', row: 1, rowY: 1.02, uStart: 4.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, vkCodes: [0x46] },
+  { id: 'g', label: 'G', bubble: 'G', row: 1, rowY: 1.10, uStart: 5.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, vkCodes: [0x47] },
+
+  { id: 'lshift', label: '⇧', bubble: '⇧', row: 2, rowY: 2.20, uStart: 0.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, accent: 'mod', vkCodes: [0xa0, 0x10] },
+  { id: 'z', label: 'Z', bubble: 'Z', row: 2, rowY: 2.12, uStart: 1.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, vkCodes: [0x5a] },
+  { id: 'x', label: 'X', bubble: 'X', row: 2, rowY: 2.02, uStart: 2.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, vkCodes: [0x58] },
+  { id: 'c', label: 'C', bubble: 'C', row: 2, rowY: 1.95, uStart: 3.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, vkCodes: [0x43] },
+  { id: 'v', label: 'V', bubble: 'V', row: 2, rowY: 2.02, uStart: 4.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, vkCodes: [0x56] },
+  { id: 'b', label: 'B', bubble: 'B', row: 2, rowY: 2.10, uStart: 5.0, uWidth: 1, r: -6, rx: 3.0, ry: 1.5, vkCodes: [0x42] },
+
+  // Left thumb fan (rotated +14 / +24 / +32 deg with explicit pivot rx, ry)
+  { id: 'lalt', label: 'Alt', bubble: 'Alt', row: 3, rowY: 3.15, uStart: 3.4, uWidth: 1, r: 12, rx: 3.9, ry: 3.65, accent: 'mod', vkCodes: [0xa4, 0x12, 0x5b] },
+  { id: 'lctrl', label: 'Lower', bubble: 'Ctrl', row: 3, rowY: 3.25, uStart: 4.5, uWidth: 1, r: 22, rx: 5.0, ry: 3.75, accent: 'mod', vkCodes: [0xa2, 0x11] },
+  { id: 'space', label: '␣', bubble: '␣', row: 3, rowY: 3.18, uStart: 5.6, uWidth: 1.25, rowSpan: 1.4, r: 30, rx: 6.2, ry: 3.88, accent: 'orange', vkCodes: [0x20] },
+
+  // Right half (columns 8.5..13.5, +6 deg inward splay around rx=11.5, ry=1.5)
+  { id: 'y', label: 'Y', bubble: 'Y', row: 0, rowY: 0.10, uStart: 8.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0x59, 0x36] },
+  { id: 'u', label: 'U', bubble: 'U', row: 0, rowY: 0.02, uStart: 9.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0x55, 0x37] },
+  { id: 'i', label: 'I', bubble: 'I', row: 0, rowY: -0.05, uStart: 10.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0x49, 0x38] },
+  { id: 'o', label: 'O', bubble: 'O', row: 0, rowY: 0.02, uStart: 11.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0x4f, 0x39] },
+  { id: 'p', label: 'P', bubble: 'P', row: 0, rowY: 0.12, uStart: 12.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0x50, 0x30] },
+  { id: 'bs', label: '⌫', bubble: '⌫', row: 0, rowY: 0.20, uStart: 13.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, accent: 'mod', vkCodes: [0x08, 0x2e, 0xbd, 0xbb] },
+
+  { id: 'h', label: 'H', bubble: 'H', row: 1, rowY: 1.10, uStart: 8.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0x48, 0x25] },
+  { id: 'j', label: 'J', bubble: 'J', row: 1, rowY: 1.02, uStart: 9.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0x4a, 0x28] },
+  { id: 'k', label: 'K', bubble: 'K', row: 1, rowY: 0.95, uStart: 10.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0x4b, 0x26] },
+  { id: 'l', label: 'L', bubble: 'L', row: 1, rowY: 1.02, uStart: 11.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0x4c, 0x27] },
+  { id: 'semi', label: ';', bubble: ';', row: 1, rowY: 1.12, uStart: 12.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0xba, 0xdb, 0xdd] },
+  { id: 'quote', label: "'", bubble: "'", row: 1, rowY: 1.20, uStart: 13.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0xde, 0xdc] },
+
+  { id: 'n', label: 'N', bubble: 'N', row: 2, rowY: 2.10, uStart: 8.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0x4e] },
+  { id: 'm', label: 'M', bubble: 'M', row: 2, rowY: 2.02, uStart: 9.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0x4d] },
+  { id: 'comma', label: ',', bubble: ',', row: 2, rowY: 1.95, uStart: 10.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0xbc] },
+  { id: 'dot', label: '.', bubble: '.', row: 2, rowY: 2.02, uStart: 11.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0xbe] },
+  { id: 'slash', label: '/', bubble: '/', row: 2, rowY: 2.12, uStart: 12.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, vkCodes: [0xbf] },
+  { id: 'rshift', label: '⇧', bubble: '⇧', row: 2, rowY: 2.20, uStart: 13.5, uWidth: 1, r: 6, rx: 11.5, ry: 1.5, accent: 'mod', vkCodes: [0xa1] },
+
+  // Right thumb fan (rotated -30 / -22 / -12 deg with explicit pivot rx, ry)
+  { id: 'enter', label: '↵', bubble: '↵', row: 3, rowY: 3.18, uStart: 7.65, uWidth: 1.25, rowSpan: 1.4, r: -30, rx: 8.28, ry: 3.88, accent: 'orange', vkCodes: [0x0d, VK_NUMPAD_ENTER] },
+  { id: 'rctrl', label: 'Raise', bubble: 'Fn', row: 3, rowY: 3.25, uStart: 9.0, uWidth: 1, r: -22, rx: 9.5, ry: 3.75, accent: 'mod', vkCodes: [0xa3, 0x5d] },
+  { id: 'ralt', label: 'Alt', bubble: 'Alt', row: 3, rowY: 3.15, uStart: 10.1, uWidth: 1, r: -12, rx: 10.6, ry: 3.65, accent: 'mod', vkCodes: [0xa5, 0x5c] },
+];
+
+// Compact 40% ortholinear/staggered minimalist 44-key keyboard (12U x 4 rows)
+export const KEYBOARD_KEYS_COMPACT_40: KeySpec[] = [
+  { id: 'esc', label: 'Esc', bubble: 'Esc', row: 0, uStart: 0, uWidth: 1, accent: 'orange', vkCodes: [0x1b, 0xc0] },
+  { id: 'q', label: 'Q', bubble: 'Q', row: 0, uStart: 1, uWidth: 1, vkCodes: [0x51, 0x31] },
+  { id: 'w', label: 'W', bubble: 'W', row: 0, uStart: 2, uWidth: 1, vkCodes: [0x57, 0x32] },
+  { id: 'e', label: 'E', bubble: 'E', row: 0, uStart: 3, uWidth: 1, vkCodes: [0x45, 0x33] },
+  { id: 'r', label: 'R', bubble: 'R', row: 0, uStart: 4, uWidth: 1, vkCodes: [0x52, 0x34] },
+  { id: 't', label: 'T', bubble: 'T', row: 0, uStart: 5, uWidth: 1, vkCodes: [0x54, 0x35] },
+  { id: 'y', label: 'Y', bubble: 'Y', row: 0, uStart: 6, uWidth: 1, vkCodes: [0x59, 0x36] },
+  { id: 'u', label: 'U', bubble: 'U', row: 0, uStart: 7, uWidth: 1, vkCodes: [0x55, 0x37] },
+  { id: 'i', label: 'I', bubble: 'I', row: 0, uStart: 8, uWidth: 1, vkCodes: [0x49, 0x38] },
+  { id: 'o', label: 'O', bubble: 'O', row: 0, uStart: 9, uWidth: 1, vkCodes: [0x4f, 0x39] },
+  { id: 'p', label: 'P', bubble: 'P', row: 0, uStart: 10, uWidth: 1, vkCodes: [0x50, 0x30] },
+  { id: 'bs', label: '⌫', bubble: '⌫', row: 0, uStart: 11, uWidth: 1, accent: 'mod', vkCodes: [0x08, 0x2e, 0xbd, 0xbb] },
+
+  { id: 'tab', label: '↹', bubble: 'Tab', row: 1, uStart: 0, uWidth: 1.25, accent: 'mod', vkCodes: [0x09, 0x14] },
+  { id: 'a', label: 'A', bubble: 'A', row: 1, uStart: 1.25, uWidth: 1, vkCodes: [0x41] },
+  { id: 's', label: 'S', bubble: 'S', row: 1, uStart: 2.25, uWidth: 1, vkCodes: [0x53] },
+  { id: 'd', label: 'D', bubble: 'D', row: 1, uStart: 3.25, uWidth: 1, vkCodes: [0x44] },
+  { id: 'f', label: 'F', bubble: 'F', row: 1, uStart: 4.25, uWidth: 1, vkCodes: [0x46] },
+  { id: 'g', label: 'G', bubble: 'G', row: 1, uStart: 5.25, uWidth: 1, vkCodes: [0x47] },
+  { id: 'h', label: 'H', bubble: 'H', row: 1, uStart: 6.25, uWidth: 1, vkCodes: [0x48] },
+  { id: 'j', label: 'J', bubble: 'J', row: 1, uStart: 7.25, uWidth: 1, vkCodes: [0x4a] },
+  { id: 'k', label: 'K', bubble: 'K', row: 1, uStart: 8.25, uWidth: 1, vkCodes: [0x4b] },
+  { id: 'l', label: 'L', bubble: 'L', row: 1, uStart: 9.25, uWidth: 1, vkCodes: [0x4c] },
+  { id: 'enter', label: '↵', bubble: '↵', row: 1, uStart: 10.25, uWidth: 1.75, accent: 'orange', vkCodes: [0x0d, VK_NUMPAD_ENTER, 0xba, 0xde] },
+
+  { id: 'lshift', label: '⇧', bubble: '⇧', row: 2, uStart: 0, uWidth: 1.75, accent: 'mod', vkCodes: [0xa0, 0x10] },
+  { id: 'z', label: 'Z', bubble: 'Z', row: 2, uStart: 1.75, uWidth: 1, vkCodes: [0x5a] },
+  { id: 'x', label: 'X', bubble: 'X', row: 2, uStart: 2.75, uWidth: 1, vkCodes: [0x58] },
+  { id: 'c', label: 'C', bubble: 'C', row: 2, uStart: 3.75, uWidth: 1, vkCodes: [0x43] },
+  { id: 'v', label: 'V', bubble: 'V', row: 2, uStart: 4.75, uWidth: 1, vkCodes: [0x56] },
+  { id: 'b', label: 'B', bubble: 'B', row: 2, uStart: 5.75, uWidth: 1, vkCodes: [0x42] },
+  { id: 'n', label: 'N', bubble: 'N', row: 2, uStart: 6.75, uWidth: 1, vkCodes: [0x4e] },
+  { id: 'm', label: 'M', bubble: 'M', row: 2, uStart: 7.75, uWidth: 1, vkCodes: [0x4d] },
+  { id: 'comma', label: ',', bubble: ',', row: 2, uStart: 8.75, uWidth: 1, vkCodes: [0xbc] },
+  { id: 'dot', label: '.', bubble: '.', row: 2, uStart: 9.75, uWidth: 1, vkCodes: [0xbe, 0xbf] },
+  { id: 'up', label: '↑', bubble: '↑', row: 2, uStart: 10.75, uWidth: 1.25, accent: 'mod', vkCodes: [0x26, 0xa1] },
+
+  { id: 'lctrl', label: 'Ctrl', bubble: 'Ctrl', row: 3, uStart: 0, uWidth: 1.25, accent: 'mod', vkCodes: [0xa2, 0x11] },
+  { id: 'lwin', label: 'Win', bubble: 'Win', row: 3, uStart: 1.25, uWidth: 1.25, accent: 'mod', vkCodes: [0x5b, 0x5c] },
+  { id: 'lalt', label: 'Alt', bubble: 'Alt', row: 3, uStart: 2.5, uWidth: 1.25, accent: 'mod', vkCodes: [0xa4, 0x12] },
+  { id: 'space', label: '␣', bubble: '␣', row: 3, uStart: 3.75, uWidth: 4.25, vkCodes: [0x20] },
+  { id: 'ralt', label: 'Fn', bubble: 'Fn', row: 3, uStart: 8.0, uWidth: 1, accent: 'mod', vkCodes: [0xa5, 0xa3] },
+  { id: 'left', label: '←', bubble: '←', row: 3, uStart: 9.0, uWidth: 1, accent: 'mod', vkCodes: [0x25] },
+  { id: 'down', label: '↓', bubble: '↓', row: 3, uStart: 10.0, uWidth: 1, accent: 'mod', vkCodes: [0x28] },
+  { id: 'right', label: '→', bubble: '→', row: 3, uStart: 11.0, uWidth: 1, accent: 'mod', vkCodes: [0x27] },
+];
+
 export const KEYBOARD_LAYOUTS: Record<KeyboardLayoutId, KeyboardLayoutDef> = {
   '65': {
     id: '65',
@@ -423,6 +573,18 @@ export const KEYBOARD_LAYOUTS: Record<KeyboardLayoutId, KeyboardLayoutDef> = {
     keys: KEYBOARD_KEYS_108,
   },
   macbook: MACBOOK_LAYOUT,
+  'split-ergo': {
+    id: 'split-ergo',
+    totalUnits: 14.5,
+    totalRows: 4.8,
+    keys: KEYBOARD_KEYS_SPLIT_ERGO,
+  },
+  'compact-40': {
+    id: 'compact-40',
+    totalUnits: 12,
+    totalRows: 4,
+    keys: KEYBOARD_KEYS_COMPACT_40,
+  },
 };
 
 const vkLookups: Record<KeyboardLayoutId, Map<number, KeySpec>> = {
@@ -430,9 +592,11 @@ const vkLookups: Record<KeyboardLayoutId, Map<number, KeySpec>> = {
   '98': new Map<number, KeySpec>(),
   '108': new Map<number, KeySpec>(),
   macbook: new Map<number, KeySpec>(),
+  'split-ergo': new Map<number, KeySpec>(),
+  'compact-40': new Map<number, KeySpec>(),
 };
 
-for (const layoutId of ['65', '98', '108', 'macbook'] as const) {
+for (const layoutId of ['65', '98', '108', 'macbook', 'split-ergo', 'compact-40'] as const) {
   for (const key of KEYBOARD_LAYOUTS[layoutId].keys) {
     for (const vk of key.vkCodes) {
       vkLookups[layoutId].set(vk, key);

@@ -34,6 +34,15 @@ export type PetInteractionEvent =
     }
   | {
       kind: 'callName';
+    }
+  | {
+      kind: 'customAction';
+      actionId: string;
+    }
+  | {
+      kind: 'duo';
+      mode: string;
+      partnerSkinId?: string;
     };
 
 export interface PetInteractionTarget {
@@ -50,6 +59,8 @@ export interface PetInteractionTarget {
   callCatByName?(): void;
   setDragging(dragging: boolean, velX?: number): void;
   updateDragVelocity(velX: number, velY?: number): void;
+  triggerCustomAction?(actionId: string): boolean;
+  triggerDuoInteraction?(mode: string, partnerSkinId?: string): boolean;
 }
 
 export function applyPetInteraction(
@@ -94,6 +105,13 @@ export function applyPetInteraction(
         case 'reset':
           target.triggerWakeDemo();
           break;
+        default: {
+          const customId = String(ev.emotion || '').trim().toLowerCase();
+          if (customId) {
+            target.triggerCustomAction?.(customId);
+          }
+          break;
+        }
       }
       break;
     }
@@ -121,6 +139,16 @@ export function applyPetInteraction(
       break;
     case 'callName':
       target.callCatByName?.();
+      break;
+    case 'customAction':
+      if (ev.actionId) {
+        target.triggerCustomAction?.(String(ev.actionId).trim().toLowerCase());
+      }
+      break;
+    case 'duo':
+      if (ev.mode) {
+        target.triggerDuoInteraction?.(ev.mode, ev.partnerSkinId);
+      }
       break;
   }
 }

@@ -145,9 +145,11 @@ def parse_packages_index(raw: str) -> tuple[dict[str, dict[str, str]], dict[str,
             continue
         pkgs[name] = fields
         for item in fields.get("Provides", "").split(","):
-            parts = item.strip().split()
-            if parts:
-                provides.setdefault(parts[0], name)
+            token = item.strip().split("(")[0].strip()
+            if token:
+                virt_name = token.split()[0].split(":")[0].strip()
+                if virt_name:
+                    provides.setdefault(virt_name, name)
     return pkgs, provides
 
 

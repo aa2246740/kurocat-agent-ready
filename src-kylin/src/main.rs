@@ -28,6 +28,8 @@ pub mod mcp;
 pub mod obs;
 #[path = "../../src-tauri/src/privacy.rs"]
 pub mod privacy;
+#[path = "../../src-tauri/src/studio.rs"]
+pub mod studio;
 #[path = "../../src-tauri/src/updater.rs"]
 pub mod updater;
 

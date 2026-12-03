@@ -12,6 +12,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 const MAX_IPC_BODY_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_STUDIO_PACK_BYTES: usize = crate::studio::MAX_STUDIO_PACK_BYTES;
 const MAX_BRIDGE_CONNS: usize = 64;
 const MAX_BRIDGE_HEADER_COUNT: usize = 96;
 const MAX_BRIDGE_LINE_BYTES: usize = 8 * 1024;
@@ -537,6 +538,9 @@ fn parse_range_header(range_val: &str, total_len: usize) -> Option<(usize, usize
     }
     if start_s.is_empty() {
         let suffix: usize = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
         let start = total_len.saturating_sub(suffix);
         return Some((start, total_len - 1));
     }
@@ -572,6 +576,37 @@ fn write_http_response(
         let _ = stream.write_all(body);
     }
     let _ = stream.flush();
+}
+
+
+pub fn validate_studio_pack_http_payload(
+    header_token: &str,
+    expected_token: &str,
+    content_length: usize,
+    body: &[u8],
+) -> Result<String, (u16, String)> {
+    if expected_token.is_empty()
+        || !crate::mcp::constant_time_eq(header_token.as_bytes(), expected_token.as_bytes())
+    {
+        return Err((403, "Forbidden: invalid session token".to_string()));
+    }
+    if content_length > MAX_STUDIO_PACK_BYTES || body.len() > MAX_STUDIO_PACK_BYTES {
+        return Err((
+            413,
+            format!(
+                "Payload Too Large: studio pack exceeds {} bytes",
+                MAX_STUDIO_PACK_BYTES
+            ),
+        ));
+    }
+    if body.is_empty() || content_length != body.len() {
+        return Err((
+            400,
+            "Bad Request: empty body or Content-Length mismatch".to_string(),
+        ));
+    }
+    let summary = crate::studio::validate_studio_pack_json_bytes(body, MAX_STUDIO_PACK_BYTES)?;
+    serde_json::to_string(&summary).map_err(|e| (500, e.to_string()))
 }
 
 fn handle_http_connection(
@@ -727,6 +762,64 @@ fn handle_http_connection(
             .to_string();
         drop(reader);
         handle_sse_stream(stream, server, label);
+        return;
+    }
+
+    if method == "POST" && (clean_route == "/api/studio/validate" || clean_route == "/__kuro_studio_validate") {
+        if content_length > MAX_STUDIO_PACK_BYTES {
+            drop(reader);
+            write_http_response(
+                &mut stream,
+                "413 Payload Too Large",
+                "application/json; charset=utf-8",
+                "Cache-Control: no-store\r\n",
+                br#"{"ok":false,"error":"studio pack exceeds 65536 bytes"}"#,
+                false,
+            );
+            return;
+        }
+        let mut body = vec![0u8; content_length];
+        if content_length > 0 && reader.read_exact(&mut body).is_err() {
+            drop(reader);
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json; charset=utf-8",
+                "Cache-Control: no-store\r\n",
+                br#"{"ok":false,"error":"incomplete studio pack body"}"#,
+                false,
+            );
+            return;
+        }
+        drop(reader);
+        match validate_studio_pack_http_payload(&header_token, &server.token, content_length, &body) {
+            Ok(json_body) => write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                "Cache-Control: no-store\r\n",
+                json_body.as_bytes(),
+                false,
+            ),
+            Err((code, msg)) => {
+                let status = match code {
+                    400 => "400 Bad Request",
+                    403 => "403 Forbidden",
+                    413 => "413 Payload Too Large",
+                    422 => "422 Unprocessable Entity",
+                    _ => "500 Internal Server Error",
+                };
+                let err_json = serde_json::json!({ "ok": false, "error": msg }).to_string();
+                write_http_response(
+                    &mut stream,
+                    status,
+                    "application/json; charset=utf-8",
+                    "Cache-Control: no-store\r\n",
+                    err_json.as_bytes(),
+                    false,
+                );
+            }
+        }
         return;
     }
 
@@ -977,54 +1070,5 @@ fn handle_sse_stream(mut stream: TcpStream, server: &Arc<BridgeServer>, label: S
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_http_byte_ranges_for_audio() {
-        assert_eq!(parse_range_header("bytes=0-99", 500), Some((0, 99)));
-        assert_eq!(parse_range_header("bytes=100-", 500), Some((100, 499)));
-        assert_eq!(parse_range_header("bytes=-50", 500), Some((450, 499)));
-        assert_eq!(parse_range_header("bytes=600-700", 500), None);
-    }
-
-    #[test]
-    fn sanitizes_paths_and_blocks_traversal() {
-        assert_eq!(sanitize_path("/"), Some("index.html".to_string()));
-        assert_eq!(sanitize_path("/menu.html?v=1"), Some("menu.html".to_string()));
-        assert_eq!(sanitize_path("/../etc/passwd"), None);
-        assert_eq!(sanitize_path("/assets\\foo"), None);
-        assert_eq!(sanitize_path("/%2e%2e/etc/passwd"), None);
-        assert_eq!(sanitize_path("/C:/Windows/win.ini"), None);
-        assert_eq!(sanitize_path("/./index.html"), None);
-        assert_eq!(sanitize_path("/assets/./a.js"), None);
-        assert_eq!(sanitize_path("/foo\nbar"), None);
-    }
-
-    #[test]
-    fn parses_query_params_past_valueless_flags() {
-        assert_eq!(parse_query_param("/__kuro_events?foo&token=bar", "token"), Some("bar"));
-        assert_eq!(
-            parse_query_param("/__kuro_events?label=main&debug&token=abc123", "token"),
-            Some("abc123")
-        );
-        assert_eq!(parse_query_param("/__kuro_events?foo&bar", "token"), None);
-    }
-
-    #[test]
-    fn generates_valid_init_script_with_label_and_token() {
-        let js = build_tauri_shim_js("menu", "deadbeef");
-        assert!(js.contains("window.__TAURI_INTERNALS__"));
-        assert!(js.contains("window.__TAURI_EVENT_PLUGIN_INTERNALS__"));
-        assert!(js.contains("CanvasRenderingContext2D.prototype.roundRect"));
-        assert!(js.contains("\"menu\""));
-        assert!(js.contains("\"deadbeef\""));
-    }
-
-    #[test]
-    fn generates_32_char_hex_csprng_token() {
-        let tok = generate_session_token().expect("OS entropy available");
-        assert_eq!(tok.len(), 32);
-        assert!(tok.bytes().all(|b| b.is_ascii_hexdigit()));
-    }
-}
+#[path = "bridge_server_test.rs"]
+mod tests;

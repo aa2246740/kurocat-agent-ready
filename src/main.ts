@@ -38,6 +38,18 @@ import {
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
 import type { HandoverStageGeometry, HandoverStageHost } from './handoverStage';
 import { TREAT_FLAVORS, type TreatFlavor, type TreatStatusSnapshot } from './treatTypes';
+import type { CustomActionDef } from './studio/actionTimeline.ts';
+import {
+  emptyEquippedAccessories,
+  type AccessoryDef,
+  type EquippedAccessoriesMap,
+} from './studio/accessories.ts';
+import {
+  normalizeKeyboardProfile,
+  normalizeKeyboardVfx,
+  type KeyboardProfileId,
+  type KeyboardVfxId,
+} from './studio/keyboardStudio.ts';
 import {
   applyDomTranslations,
   isMacPlatform,
@@ -99,6 +111,16 @@ interface AppSettings {
   language?: string;
   treatFlavor?: TreatFlavor;
   treatFedCount?: number;
+  keyboardProfile?: KeyboardProfileId;
+  keyboardVfx?: KeyboardVfxId;
+  companionSkinId?: string | null;
+  equippedAccessories?: Partial<EquippedAccessoriesMap>;
+}
+
+interface StudioPackSnapshot {
+  customActions?: CustomActionDef[];
+  customAccessories?: AccessoryDef[];
+  equippedAccessories?: Partial<EquippedAccessoriesMap>;
 }
 
 type InputEvent =
@@ -199,7 +221,7 @@ let settings: AppSettings = {
   pauseHotkey: 'Alt+Shift+P',
   autostart: false,
   autostartAdmin: false,
-  catBreed: 'black',
+  catBreed: 'naiwa',
   laoWuHandover: true,
   mcpEnabled: true,
   mcpPort: 27420,
@@ -347,6 +369,8 @@ const stageHost: HandoverStageHost | undefined =
     : undefined;
 let appliedCatId: string | null = null;
 let appliedCatSkin: CatSkinConfig | null = null;
+let studioCustomActions: CustomActionDef[] = [];
+let studioCustomAccessories: AccessoryDef[] = [];
 
 function setAllPeekEdge(edge: PeekEdge): void {
   currentPeekEdge = edge;
@@ -1053,6 +1077,16 @@ function syncEngine3DState(): void {
   engine3d.setTrackpad(settings.trackpadEnabled === true);
   engine3d.onTrackpad(lastPadPoints);
   engine3d.setKeyboardConfig(kbLayout, kbOrient, settings.whiteKeyboard === true);
+  engine3d.setKeyboardTheme(
+    normalizeKeyboardProfile(settings.keyboardProfile),
+    normalizeKeyboardVfx(settings.keyboardVfx),
+  );
+  engine3d.setStudioCatalog(studioCustomActions, studioCustomAccessories, catList);
+  engine3d.setEquippedAccessories(settings.equippedAccessories ?? emptyEquippedAccessories());
+  const companion3d = settings.companionSkinId
+    ? catList.find((c) => c.id === settings.companionSkinId) ?? null
+    : null;
+  engine3d.setCompanionSkin(companion3d);
   engine3d.setTailKeyConfig(tailMode, tailIds);
   engine3d.setPrivacyMode(privacyActive);
   engine3d.setEyeGazeMode(settings.eyeGazeMode === 'window' ? 'window' : 'screen');
@@ -1105,6 +1139,16 @@ function syncEngine2DState(): void {
   engine.setTrackpad(settings.trackpadEnabled === true);
   engine.onTrackpad(lastPadPoints);
   engine.setKeyboardConfig(kbLayout, kbOrient, settings.whiteKeyboard === true);
+  engine.setKeyboardTheme(
+    normalizeKeyboardProfile(settings.keyboardProfile),
+    normalizeKeyboardVfx(settings.keyboardVfx),
+  );
+  engine.setStudioCatalog(studioCustomActions, studioCustomAccessories, catList);
+  engine.setEquippedAccessories(settings.equippedAccessories ?? emptyEquippedAccessories());
+  const companion2d = settings.companionSkinId
+    ? catList.find((c) => c.id === settings.companionSkinId) ?? null
+    : null;
+  engine.setCompanionSkin(companion2d);
   engine.setTailKeyConfig(tailMode, tailIds);
   engine.setPrivacyMode(privacyActive);
   engine.setEyeGazeMode(eyeGazeMode);
@@ -1668,7 +1712,18 @@ function syncMenuUI(): void {
     !draggingNow &&
     !peekingNow;
 
-  engine?.setCatAppearance(nextCatId, activeCat);
+  if (
+    allowHandover &&
+    breedChanged &&
+    !wants3DNow() &&
+    engine &&
+    prevCatId !== 'dafeiyu' &&
+    activeCat
+  ) {
+    engine.transitionToSkin(activeCat, prevCatSkin ?? undefined);
+  } else {
+    engine?.setCatAppearance(nextCatId, activeCat);
+  }
   if (!allowHandover || !wants3DNow()) {
     engine3d?.cancelHandover();
   } else if (
@@ -1680,6 +1735,28 @@ function syncMenuUI(): void {
     activeCat
   ) {
     engine3d.transitionToSkin(activeCat, prevCatSkin ?? undefined);
+  }
+  if (engine3d) {
+    engine3d.setKeyboardTheme(
+      normalizeKeyboardProfile(settings.keyboardProfile),
+      normalizeKeyboardVfx(settings.keyboardVfx),
+    );
+    engine3d.setStudioCatalog(studioCustomActions, studioCustomAccessories, catList);
+    engine3d.setEquippedAccessories(settings.equippedAccessories ?? emptyEquippedAccessories());
+    engine3d.setCompanionSkin(
+      settings.companionSkinId ? catList.find((c) => c.id === settings.companionSkinId) ?? null : null,
+    );
+  }
+  if (engine) {
+    engine.setKeyboardTheme(
+      normalizeKeyboardProfile(settings.keyboardProfile),
+      normalizeKeyboardVfx(settings.keyboardVfx),
+    );
+    engine.setStudioCatalog(studioCustomActions, studioCustomAccessories, catList);
+    engine.setEquippedAccessories(settings.equippedAccessories ?? emptyEquippedAccessories());
+    engine.setCompanionSkin(
+      settings.companionSkinId ? catList.find((c) => c.id === settings.companionSkinId) ?? null : null,
+    );
   }
   appliedCatId = nextCatId;
   appliedCatSkin = activeCat ? { ...activeCat } : null;
@@ -2240,7 +2317,7 @@ async function triggerManualUpdateCheck(): Promise<void> {
 
 async function bootstrap(): Promise<void> {
   try {
-    const [loadedSettings, loadedCats, loadedVer, resolvedLoc, loadedAdmin] = await Promise.all([
+    const [loadedSettings, loadedCats, loadedVer, resolvedLoc, loadedAdmin, loadedStudio] = await Promise.all([
       invoke<AppSettings>('get_settings'),
       invoke<CatSkinConfig[]>('get_cats'),
       invoke<string>('get_app_version'),
@@ -2249,7 +2326,12 @@ async function bootstrap(): Promise<void> {
         supported: false,
         elevated: false,
       })),
+      invoke<StudioPackSnapshot>('get_studio_state').catch(() => null),
     ]);
+    if (loadedStudio && typeof loadedStudio === 'object') {
+      if (Array.isArray(loadedStudio.customActions)) studioCustomActions = loadedStudio.customActions;
+      if (Array.isArray(loadedStudio.customAccessories)) studioCustomAccessories = loadedStudio.customAccessories;
+    }
     settings = loadedSettings;
     adminStatus = loadedAdmin;
     lastKnownLockState = settings.clickThroughLocked;
@@ -2502,6 +2584,18 @@ async function bootstrap(): Promise<void> {
   await listen<CatSkinConfig[]>('kuro-cats', (ev) => {
     if (Array.isArray(ev.payload) && ev.payload.length > 0) {
       catList = ev.payload;
+      syncMenuUI();
+    }
+  });
+
+  await listen<StudioPackSnapshot>('kuro-studio', (ev) => {
+    if (ev.payload && typeof ev.payload === 'object') {
+      if (Array.isArray(ev.payload.customActions)) {
+        studioCustomActions = ev.payload.customActions;
+      }
+      if (Array.isArray(ev.payload.customAccessories)) {
+        studioCustomAccessories = ev.payload.customAccessories;
+      }
       syncMenuUI();
     }
   });

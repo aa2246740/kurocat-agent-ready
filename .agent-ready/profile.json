@@ -1,0 +1,146 @@
+{
+  "version": 2,
+  "components": [
+    {
+      "id": "desktop-app",
+      "paths": [
+        "src/",
+        "src-tauri/",
+        "vite.config.ts",
+        "index.html",
+        "menu.html",
+        "obs.html",
+        "package.json",
+        "tsconfig.json",
+        "tests/desktop/",
+        "naiwa-showcase.html"
+      ],
+      "type": "desktop-app",
+      "product": true,
+      "risk": "costly",
+      "judge": {
+        "cmd": "python3 tests/desktop/run_judge.py",
+        "timeout_s": 600,
+        "setup_cmd": "",
+        "env": [],
+        "gaps": "AGENTS.md#裁判缺口与人判残余",
+        "safe_in_copy": true
+      },
+      "human_residuals": [
+        {
+          "name": "真机透明置顶与键鼠物理手感",
+          "source": "AGENTS.md#裁判缺口与人判残余"
+        }
+      ]
+    },
+    {
+      "id": "kylin-shell",
+      "paths": [
+        "src-kylin/",
+        "tests/kylin/"
+      ],
+      "type": "desktop-app",
+      "product": true,
+      "risk": "costly",
+      "judge": {
+        "cmd": "python3 tests/kylin/run_judge.py",
+        "timeout_s": 600,
+        "setup_cmd": "",
+        "env": [],
+        "gaps": "AGENTS.md#裁判缺口与人判残余",
+        "safe_in_copy": true
+      },
+      "human_residuals": [
+        {
+          "name": "银河麒麟与统信真机X11窗口合成",
+          "source": "AGENTS.md#裁判缺口与人判残余"
+        }
+      ]
+    },
+    {
+      "id": "android-app",
+      "paths": [
+        "android/",
+        "android-web.html",
+        "tests/android/"
+      ],
+      "type": "desktop-app",
+      "product": true,
+      "risk": "costly",
+      "judge": {
+        "cmd": "python3 tests/android/run_judge.py",
+        "timeout_s": 600,
+        "setup_cmd": "",
+        "env": [],
+        "gaps": "AGENTS.md#裁判缺口与人判残余",
+        "safe_in_copy": true
+      },
+      "human_residuals": [
+        {
+          "name": "安卓真机悬浮窗与软键盘无障碍联动",
+          "source": "AGENTS.md#裁判缺口与人判残余"
+        }
+      ]
+    },
+    {
+      "id": "build-tools",
+      "paths": [
+        "scripts/",
+        ".githooks/",
+        "tests/tools/"
+      ],
+      "type": "cli-tool",
+      "product": false,
+      "risk": "reversible",
+      "judge": {
+        "cmd": "python3 tests/tools/run_judge.py",
+        "timeout_s": 300,
+        "setup_cmd": "",
+        "env": [],
+        "gaps": "AGENTS.md#裁判缺口与人判残余",
+        "safe_in_copy": true
+      },
+      "human_residuals": []
+    },
+    {
+      "id": "assets-docs",
+      "paths": [
+        "docs/",
+        "locales/",
+        "records/",
+        ".github/",
+        "README.md",
+        "AGENTS.md",
+        "CODE_SIGNING_POLICY.md",
+        "LICENSE",
+        "package-lock.json",
+        ".gitignore",
+        "naiwa-studio-pack.json"
+      ],
+      "type": null,
+      "product": false,
+      "risk": "reversible",
+      "human_residuals": []
+    }
+  ],
+  "must_read": [
+    "AGENTS.md"
+  ],
+  "knowledge": {
+    "constraints": "AGENTS.md#关键硬约束",
+    "decisions": "AGENTS.md#架构决定与理由"
+  },
+  "authority": {
+    "source": "AGENTS.md#权限边界与禁令",
+    "gates": [
+      ".githooks"
+    ]
+  },
+  "alignment_records": "records/",
+  "temp_roots": [],
+  "budgets": {
+    "must_read_bytes": 12000,
+    "untracked_max": 10,
+    "worktrees_max": 3
+  }
+}

@@ -17,6 +17,7 @@ mod macos_window;
 mod mcp;
 mod obs;
 mod privacy;
+pub mod studio;
 mod tray;
 #[cfg(target_os = "macos")]
 mod trackpad;
@@ -1377,6 +1378,11 @@ fn get_settings(state: State<'_, AppState>) -> AppSettings {
 #[tauri::command]
 fn get_cats() -> Vec<CatSkinConfig> {
     all_cats()
+}
+
+#[tauri::command]
+fn get_studio_state() -> studio::StudioPack {
+    studio::load_studio_pack()
 }
 
 #[tauri::command]
@@ -4539,6 +4545,7 @@ pub fn reload_and_emit_all(app: &AppHandle) {
     }
 
     let _ = app.emit("kuro-cats", cats);
+    let _ = app.emit("kuro-studio", studio::load_studio_pack());
     let _ = app.emit("kuro-settings", disk_settings);
 }
 
@@ -9264,6 +9271,7 @@ pub fn run() {
             get_resolved_locale,
             trim_idle_memory,
             get_cats,
+            get_studio_state,
             get_game_active,
             get_gpu_eco_active,
             get_tablet_active,

@@ -34,6 +34,50 @@ import {
 import type { CatNameTagConfig } from './catNameTag';
 import { CatNameTag2D } from './catNameTag2d';
 import { computeBodySpotTransform, computeDesktop2DViewportTransform } from './cat2dMath';
+import {
+  createEarVerletState,
+  drawArchetypeOverlay2D,
+  getArchetypeAnatomy,
+  normalizeSpeciesArchetype,
+  resolveEarSpring,
+  stepEarVerletSpring,
+} from './studio/characterArchetypes.ts';
+import type { KeyboardColorTheme } from './studio/naiwaEdition.ts';
+import { SpritePackRenderer2D } from './studio/spritePackRenderer.ts';
+import {
+  ActionTimelinePlayer,
+  resolveActionCatalog,
+  zeroActionPose,
+  type ActionPoseSample,
+  type CustomActionDef,
+} from './studio/actionTimeline.ts';
+import {
+  ACCESSORY_SLOTS,
+  drawAccessory2D,
+  emptyEquippedAccessories,
+  isCharacterBoundSlot,
+  isDeskBoundSlot,
+  normalizeEquippedAccessories,
+  resolveAccessoryCatalog,
+  type AccessoryDef,
+  type EquippedAccessoriesMap,
+} from './studio/accessories.ts';
+import {
+  drawPartnerAvatar2D,
+  DuoInteractionController,
+  normalizeDuoMode,
+  type DuoPoseFrame,
+} from './studio/duoInteraction.ts';
+import {
+  drawKeyboardVfx2D,
+  getKeyboardProfileSpec,
+  KeyboardVfxEngine,
+  normalizeKeyboardProfile,
+  normalizeKeyboardVfx,
+  sampleHeatmapColorHex,
+  type KeyboardProfileId,
+  type KeyboardVfxId,
+} from './studio/keyboardStudio.ts';
 
 export const LOGICAL_W = 420;
 export const LOGICAL_H = 440;
@@ -337,6 +381,23 @@ export class KuroCatEngine {
   private embedded = false;
   private dafeiyu = new DaFeiYuRenderer();
   private readonly nameTag2d = new CatNameTag2D();
+  private currentSkinRaw: CatSkinConfig | null = null;
+  private studioKeyboardProfile: KeyboardProfileId = 'classic-mech';
+  private studioKeyboardVfx: KeyboardVfxId = 'none';
+  private studioKeyboardColorTheme: KeyboardColorTheme | null = null;
+  private readonly studioVfxEngine = new KeyboardVfxEngine();
+  private readonly studioActionPlayer = new ActionTimelinePlayer();
+  private studioActionPose: ActionPoseSample = zeroActionPose();
+  private studioActionCatalog = resolveActionCatalog();
+  private studioAccessoryCatalog = resolveAccessoryCatalog();
+  private studioEquipped: EquippedAccessoriesMap = emptyEquippedAccessories();
+  private readonly studioEarSpringL = createEarVerletState();
+  private readonly studioEarSpringR = createEarVerletState();
+  private studioEarSwayRad = 0;
+  private readonly studioSprite2d = new SpritePackRenderer2D();
+  private readonly studioDuo = new DuoInteractionController();
+  private studioDuoFrame: DuoPoseFrame | null = null;
+  private studioAllSkins: CatSkinConfig[] = [];
   private catTail = {
     heldVks: new Set<number>(),
     targetX: 320,
@@ -1049,10 +1110,21 @@ export class KuroCatEngine {
     for (const key of layout.keys) {
       const rY = key.rowY ?? key.row;
       const rSpan = key.rowSpan ?? 1;
-      const screenRowTop = isCatFacing ? layout.totalRows - (rY + rSpan) : rY;
+      let effUStart = key.uStart;
+      let effRowTop = rY;
+      if (key.r && Number.isFinite(key.r) && typeof key.rx === 'number' && typeof key.ry === 'number') {
+        const rad = (key.r * Math.PI) / 180;
+        const uc = key.uStart + key.uWidth * 0.5;
+        const rc = rY + rSpan * 0.5;
+        const du = uc - key.rx;
+        const dr = rc - key.ry;
+        effUStart = key.rx + du * Math.cos(rad) - dr * Math.sin(rad) - key.uWidth * 0.5;
+        effRowTop = key.ry + du * Math.sin(rad) + dr * Math.cos(rad) - rSpan * 0.5;
+      }
+      const screenRowTop = isCatFacing ? layout.totalRows - (effRowTop + rSpan) : effRowTop;
       const screenUStart = isCatFacing
-        ? layout.totalUnits - (key.uStart + key.uWidth)
-        : key.uStart;
+        ? layout.totalUnits - (effUStart + key.uWidth)
+        : effUStart;
       const rowCenterFrac = (screenRowTop + rSpan * 0.5) / layout.totalRows;
       const depthScale = 0.94 + rowCenterFrac * 0.09;
 
@@ -1579,6 +1651,7 @@ export class KuroCatEngine {
     now: number,
   ): boolean {
     if (this.tailKeyMode === 'off') return false;
+    if (getArchetypeAnatomy(normalizeSpeciesArchetype(this.currentSkinRaw?.speciesArchetype)).tailStyle === 'none') return false;
     if (this.tailKeyMode === 'custom') {
       return this.tailKeyIdSet.has(spec.id);
     }
@@ -1705,8 +1778,19 @@ export class KuroCatEngine {
   public setCatAppearance(breedId: string, skin?: CatSkinConfig | null): void {
     if (breedId !== 'dafeiyu' && this.catBreed === 'dafeiyu') {
       this.dafeiyu.releaseSprites();
+    this.studioSprite2d.dispose();
     }
-    const resolved = this.resolveAppearance(breedId, skin);
+    this.currentSkinRaw = skin ?? null;
+    const hasStudioOverride = Boolean(
+      skin &&
+        ((skin.speciesArchetype && skin.speciesArchetype !== 'cat') ||
+          skin.spritePack ||
+          skin.earSpring),
+    );
+    const resolved =
+      hasStudioOverride && skin && breedId !== 'dafeiyu'
+        ? { breed: 'black' as CatBreed, customSkin: resolveCustomSkin(skin), species: 'cat' as const }
+        : this.resolveAppearance(breedId, skin);
     this.catBreed = resolved.breed;
     this.customSkin = resolved.customSkin;
     if (resolved.breed === 'dafeiyu') {
@@ -1716,6 +1800,104 @@ export class KuroCatEngine {
       }
     }
     this.syncLayoutPositions();
+    this.wakeAction();
+  }
+
+  public setStudioCatalog(
+    customActions?: readonly CustomActionDef[] | null,
+    customAccessories?: readonly AccessoryDef[] | null,
+    allSkins?: readonly CatSkinConfig[] | null,
+  ): void {
+    this.studioActionCatalog = resolveActionCatalog(customActions);
+    this.studioAccessoryCatalog = resolveAccessoryCatalog(customAccessories);
+    if (Array.isArray(allSkins)) {
+      this.studioAllSkins = [...allSkins];
+    }
+    this.studioEquipped = normalizeEquippedAccessories(this.studioEquipped, this.studioAccessoryCatalog);
+    this.wakeAction();
+  }
+
+  public setEquippedAccessories(raw: Partial<EquippedAccessoriesMap> | null | undefined): void {
+    this.studioEquipped = normalizeEquippedAccessories(raw, this.studioAccessoryCatalog);
+    this.wakeAction();
+  }
+
+  public setCompanionSkin(skin: CatSkinConfig | null | undefined): void {
+    const clean = skin && skin.id !== (this.currentSkinRaw?.id ?? this.catBreed) ? skin : null;
+    this.studioDuo.setCompanionBuddy(clean);
+    this.wakeAction();
+  }
+
+  public setKeyboardTheme(profile: KeyboardProfileId, vfx: KeyboardVfxId): void {
+    const nextProf = normalizeKeyboardProfile(profile);
+    const nextVfx = normalizeKeyboardVfx(vfx);
+    if (nextProf !== this.studioKeyboardProfile) {
+      this.studioKeyboardProfile = nextProf;
+      this.kbCacheKey = '';
+    }
+    if (nextVfx !== this.studioKeyboardVfx) {
+      this.studioKeyboardVfx = nextVfx;
+      if (nextVfx === 'none') {
+        this.studioVfxEngine.clear();
+      }
+    }
+    this.wakeAction();
+  }
+
+  public setKeyboardColorTheme(theme: KeyboardColorTheme | null): void {
+    this.studioKeyboardColorTheme = theme;
+    this.kbCacheKey = '';
+    this.wakeAction();
+  }
+
+  public stepDeterministic(dt: number, nowMs?: number): void {
+    const stepDt = Math.min(0.05, Math.max(0.001, Number.isFinite(dt) ? dt : 1 / 30));
+    const effectiveNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : this.lastTime + stepDt * 1000;
+    this.lastTime = effectiveNow;
+    this.lastRenderMs = effectiveNow;
+    this.update(stepDt, effectiveNow);
+    this.render();
+  }
+
+  public triggerCustomAction(actionId: string): boolean {
+    const clean = String(actionId || '').trim().toLowerCase();
+    const def = this.studioActionCatalog.get(clean);
+    if (!def) return false;
+    this.wakeCat(performance.now(), 'gentle');
+    const ok = this.studioActionPlayer.trigger(def);
+    if (ok) this.wakeAction();
+    return ok;
+  }
+
+  public triggerDuoInteraction(modeRaw: string, partnerSkinId?: string): boolean {
+    const mode = normalizeDuoMode(modeRaw);
+    const curId = this.currentSkinRaw?.id ?? this.catBreed;
+    let partner =
+      (partnerSkinId ? this.studioAllSkins.find((c) => c.id === partnerSkinId) : null) ??
+      this.studioDuo.getPartnerSkin() ??
+      this.studioAllSkins.find((c) => c.id !== curId && c.id !== 'dafeiyu') ??
+      null;
+    if (!partner && this.currentSkinRaw) {
+      partner = { ...this.currentSkinRaw, id: `${curId}-twin`, name: `${this.currentSkinRaw.name} II` };
+    }
+    if (!partner) return false;
+    this.wakeCat(performance.now(), 'gentle');
+    this.studioDuo.startInteraction({ mode, partnerSkin: partner, swapOnComplete: false });
+    this.wakeAction();
+    return true;
+  }
+
+  public transitionToSkin(nextSkin: CatSkinConfig, prevSkinOverride?: CatSkinConfig): void {
+    const fromId = prevSkinOverride?.id ?? this.currentSkinRaw?.id ?? this.catBreed;
+    if (fromId === nextSkin.id || fromId === 'dafeiyu' || nextSkin.id === 'dafeiyu' || this.privacyMode) {
+      this.setCatAppearance(nextSkin.id, nextSkin);
+      return;
+    }
+    this.studioDuo.startInteraction({
+      mode: 'confrontation',
+      partnerSkin: nextSkin,
+      swapOnComplete: true,
+    });
     this.wakeAction();
   }
 
@@ -2353,6 +2535,9 @@ export class KuroCatEngine {
       Math.abs(this.deskHopY) > 0.15 ||
       Math.abs(this.headsetSpring.v) > 0.02 ||
       Math.abs(this.headsetSpring.x - (this.headphonesOn ? 1 : 0)) > 0.01 ||
+      this.studioActionPlayer.isActive() ||
+      this.studioDuo.isTransientActive() ||
+      (this.studioKeyboardVfx !== 'none' && this.studioVfxEngine.hasAnyActiveEffect()) ||
       this.fxParticles.some((fx) => fx.kind !== 'z');
     if (hasActiveAction) return 'action';
 
@@ -3043,6 +3228,15 @@ export class KuroCatEngine {
     const activelyMousing =
       this.mouseLeftDown || this.mouseRightDown || now - this.lastMouseMoveAt < 320;
     const rawKeyPt = this.getKeyWorldCenter(spec);
+    if (this.studioKeyboardVfx !== 'none') {
+      this.studioVfxEngine.triggerKeyPress(
+        this.studioKeyboardVfx,
+        spec.id,
+        rawKeyPt.x - this.kbCenterX,
+        rawKeyPt.y - this.kbCenterY,
+        28,
+      );
+    }
     this.nameTag2d.onTypingImpulse(rawKeyPt.x < this.kbCenterX ? -1 : 1);
     const useTail = this.shouldUseTailForKey(spec, rawKeyPt, activelyMousing, prevAnyKeyAt, now);
 
@@ -3665,6 +3859,40 @@ export class KuroCatEngine {
 
   private update(dt: number, now: number): void {
     this.elapsed += dt;
+    if (this.studioKeyboardVfx !== 'none') {
+      this.studioVfxEngine.step(dt);
+    }
+    const actStep = this.studioActionPlayer.step(dt);
+    this.studioActionPose = actStep.pose;
+    for (const ev of actStep.firedEvents) {
+      if (ev.sound === 'chirp') catAudio.playAgentNotice('done');
+      else if (ev.sound === 'purr') catAudio.playBoopSneeze();
+      else if (ev.sound === 'yowl') catAudio.playTailFlick(true);
+      else if (ev.sound === 'tap') catAudio.playKeyDown(0x20, 0);
+    }
+    const species2d = normalizeSpeciesArchetype(this.currentSkinRaw?.speciesArchetype);
+    const earCfg2d = resolveEarSpring(this.currentSkinRaw?.earSpring, species2d);
+    this.studioEarSwayRad = stepEarVerletSpring(
+      this.studioEarSpringL,
+      { x: this.catCenterX + actStep.pose.bodyPosX * 42, y: this.catTopY - actStep.pose.bodyPosY * 42 },
+      this.headTilt + actStep.pose.headRotZ,
+      earCfg2d,
+      dt,
+      1,
+    );
+    void stepEarVerletSpring(
+      this.studioEarSpringR,
+      { x: this.catCenterX + actStep.pose.bodyPosX * 42, y: this.catTopY - actStep.pose.bodyPosY * 42 },
+      this.headTilt + actStep.pose.headRotZ,
+      earCfg2d,
+      dt,
+      -1,
+    );
+    const duoStep = this.studioDuo.step(dt, this.typingEnergy);
+    this.studioDuoFrame = duoStep;
+    if (duoStep.completedSwapToSkin) {
+      this.setCatAppearance(duoStep.completedSwapToSkin.id, duoStep.completedSwapToSkin);
+    }
 
     // Cross-platform lost-MouseUp safety fallback (Fixes #4 on macOS/Linux/web; Windows also reconciles via GetAsyncKeyState)
     const MOUSE_STUCK_FALLBACK_MS = 10_000;
@@ -5011,16 +5239,103 @@ export class KuroCatEngine {
       ctx.translate(-pivotX, -pivotY);
     }
 
-    // Layer 2: Plush cat tail (tucks away cleanly when peeking from edge!)
-    if (peekP < 0.55) {
+    // Layer 2: Plush cat tail (tucks away cleanly when peeking from edge or for tailless archetypes like frog!)
+    const activeSpec2d = getArchetypeAnatomy(normalizeSpeciesArchetype(this.currentSkinRaw?.speciesArchetype));
+    if (peekP < 0.55 && activeSpec2d.tailStyle !== 'none') {
       ctx.save();
       if (peekP > 0.02) ctx.globalAlpha = Math.max(0, 1 - peekP * 1.9);
       this.drawTail(ctx);
       ctx.restore();
     }
 
-    // Layer 3: Exact measured spine-deformable cat silhouette (ears, cheeks, neck, pear belly, grounded hind feet, eyes & tiny whiskers)
-    this.drawCatBody(ctx, breath, purrShift);
+    // Layer 3: Exact measured spine-deformable cat silhouette OR Studio SpritePack + Archetype & Character Accessories + Duo Partner!
+    if (this.studioDuoFrame && this.studioDuoFrame.active) {
+      const partnerSkin = this.studioDuo.getPartnerSkin();
+      if (partnerSkin) {
+        drawPartnerAvatar2D(
+          ctx,
+          this.studioSprite2d,
+          partnerSkin,
+          this.studioDuoFrame,
+          this.catCenterX,
+          this.catBaseY,
+          108,
+          this.elapsed,
+          this.studioEquipped,
+          this.studioAccessoryCatalog,
+        );
+      }
+    }
+    ctx.save();
+    const duoOffX = (this.studioDuoFrame?.active ? this.studioDuoFrame.residentXW * 108 : 0) + this.studioActionPose.bodyPosX * 48;
+    const duoOffY = -(this.studioDuoFrame?.active ? this.studioDuoFrame.residentJumpW * 108 : 0) - this.studioActionPose.bodyPosY * 54;
+    const duoRot = (this.studioDuoFrame?.active ? this.studioDuoFrame.residentLeanRad : 0) + this.studioActionPose.bodyRotZ;
+    if (Math.abs(duoOffX) > 0.01 || Math.abs(duoOffY) > 0.01 || Math.abs(duoRot) > 0.001) {
+      ctx.translate(this.catCenterX + duoOffX, this.catBaseY + duoOffY);
+      ctx.rotate(duoRot);
+      ctx.translate(-this.catCenterX, -this.catBaseY);
+    }
+    const activePack2d = this.currentSkinRaw?.spritePack;
+    const drewSprite2d = activePack2d
+      ? this.studioSprite2d.draw(
+          ctx,
+          activePack2d,
+          {
+            leftDown: this.leftPaw.mode === 'poke' || this.studioActionPose.pawLPress > 0.4,
+            rightDown: this.rightPaw.mode === 'poke' || this.studioActionPose.pawRPress > 0.4,
+            blinking: this.isBlinking,
+            happy: this.petEnergy > 0.3 || this.chinAmount > 0.2,
+            sleeping: this.sleepAmount > 0.6,
+          },
+          this.elapsed,
+          this.catCenterX,
+          this.catBaseY,
+          205,
+        )
+      : false;
+    if (!drewSprite2d) {
+      this.drawCatBody(ctx, breath, purrShift);
+      const sp2d = normalizeSpeciesArchetype(this.currentSkinRaw?.speciesArchetype);
+      if (sp2d !== 'cat') {
+        const headPt = this.spinePoint(0.24, breath);
+        const isLaugh2d =
+          this.studioActionPlayer.activeActionId === 'naiwa-belly-laugh' ||
+          this.studioActionPose.headRotX < -0.24;
+        drawArchetypeOverlay2D(ctx, sp2d, { x: headPt.x + purrShift, y: headPt.y }, 48, {
+          fur: this.customSkin?.furColor ?? '#f7d44c',
+          secondary: this.customSkin?.furSecondaryColor ?? '#eab308',
+          accent: this.customSkin?.accentColor ?? '#ffe14d',
+          eyeTop: this.customSkin?.eyeColorTop ?? '#52e024',
+          pupil: this.customSkin?.pupilColor ?? '#111827',
+          outline: this.customSkin?.outlineColor ?? '#6b4c12',
+          mouth: this.customSkin?.mouthColor ?? '#6b4c12',
+          eyeSquint: Math.max(
+            this.studioActionPose.eyeSquint,
+            this.isBlinking ? 0.92 : 0,
+            this.customSkin?.contour.eyeSquint ?? 0,
+          ),
+          laughOpen: isLaugh2d ? 0.55 + 0.35 * Math.abs(Math.sin(this.elapsed * 14)) : 0,
+          cheekPuff: this.typingEnergy * 0.55 + Math.max(0, this.studioActionPose.bodyPosY) * 0.7,
+        });
+      }
+    }
+    // Character-bound Studio accessories (head_top, eyes, neck) move with the pet!
+    const spAcc2d = normalizeSpeciesArchetype(this.currentSkinRaw?.speciesArchetype);
+    for (const slot of ACCESSORY_SLOTS) {
+      if (!isCharacterBoundSlot(slot)) continue;
+      const accId = this.studioEquipped[slot];
+      const def = accId ? this.studioAccessoryCatalog.get(accId) : undefined;
+      if (!def) continue;
+      const headPt = this.spinePoint(slot === 'neck' ? 0.42 : 0.24, breath);
+      const ay =
+        slot === 'head_top'
+          ? headPt.y - (spAcc2d === 'frog' ? 54 : 44)
+          : slot === 'eyes'
+            ? headPt.y - (spAcc2d === 'frog' ? 34 : 2)
+            : headPt.y + 6;
+      drawAccessory2D(ctx, def, headPt.x + purrShift, ay, 74, this.elapsed);
+    }
+    ctx.restore();
 
     // Helper for 2D Cat Collar Name Tag:
     // Normally drawn AFTER front arms so mouse-reaching/typing shoulder caps never bite into the fish tag;
@@ -7560,13 +7875,35 @@ export class KuroCatEngine {
         targetCtx.fillRect(x - 0.4, -innerH / 2 + screenRowTop * rowH + gap * 0.5 - 0.4, w + 0.8, h + 3.8);
       }
 
+      const isRoundCap2d = !mac && this.studioKeyboardProfile === 'retro-typewriter';
+      const capRad2d = isRoundCap2d ? Math.min(w, h) * 0.48 : 1.8;
+      if (this.studioKeyboardColorTheme && press <= 0.02 && !isTailSelected) {
+        if (key.accent === 'orange') {
+          sideColor = this.studioKeyboardColorTheme.keySideAccent;
+          topColor = this.studioKeyboardColorTheme.accentPrimary;
+        } else if (key.accent === 'mod') {
+          sideColor = this.studioKeyboardColorTheme.keySideMod;
+          topColor = this.studioKeyboardColorTheme.keyTopTint;
+        } else {
+          sideColor = this.studioKeyboardColorTheme.keySideBase;
+          topColor = this.studioKeyboardColorTheme.keyTopTint;
+        }
+      }
       targetCtx.fillStyle = sideColor;
-      this.roundRect(targetCtx, x, y + 1.4, w, h, 1.8);
+      this.roundRect(targetCtx, x, y + 1.4, w, h, capRad2d);
       targetCtx.fill();
 
       targetCtx.fillStyle = topColor;
-      this.roundRect(targetCtx, x, y, w, h - 0.9, 1.8);
+      this.roundRect(targetCtx, x, y, w, h - 0.9, capRad2d);
       targetCtx.fill();
+      if (isRoundCap2d) {
+        targetCtx.save();
+        targetCtx.strokeStyle = '#cbd5e1';
+        targetCtx.lineWidth = 1.25;
+        this.roundRect(targetCtx, x + 0.4, y + 0.4, w - 0.8, h - 1.7, capRad2d);
+        targetCtx.stroke();
+        targetCtx.restore();
+      }
 
       if (isTailHovered) {
         targetCtx.save();
@@ -7632,9 +7969,13 @@ export class KuroCatEngine {
     };
 
     const pickerAccentTop =
-      this.catBreed === 'dafeiyu' ? '#5cc8ff' : this.catBreed === 'ragdoll' ? '#7ac7ff' : '#c8f538';
+      this.studioKeyboardColorTheme?.accentPrimary ??
+      this.customSkin?.accentColor ??
+      (this.catBreed === 'dafeiyu' ? '#5cc8ff' : this.catBreed === 'ragdoll' ? '#7ac7ff' : '#c8f538');
     const pickerAccentSide =
-      this.catBreed === 'dafeiyu' ? '#2563eb' : this.catBreed === 'ragdoll' ? '#4690d8' : '#8cb014';
+      this.studioKeyboardColorTheme?.accentSecondary ??
+      this.customSkin?.accentSideColor ??
+      (this.catBreed === 'dafeiyu' ? '#2563eb' : this.catBreed === 'ragdoll' ? '#4690d8' : '#8cb014');
 
     if (!this.tailPickerActive) {
       // Cache the entire static keyboard (chassis + Gaussian shadowBlur + all 65/108 unpressed keycaps & legends)
@@ -7644,7 +7985,8 @@ export class KuroCatEngine {
       const padMargin = 20;
       const cacheLogW = Math.ceil(botHalfW * 2 + padMargin * 2);
       const cacheLogH = Math.ceil(this.kbHeight + padMargin * 2);
-      const nextKey = `${this.keyboardLayout}|${this.whiteKeyboard}|${this.keyboardOrientation}|${this.kbWidth}|${this.kbHeight}|${cacheScale}|${this.chromaKeyBg ? 1 : 0}`;
+      const pSpec2d = getKeyboardProfileSpec(this.studioKeyboardProfile);
+      const nextKey = `${this.keyboardLayout}|${this.studioKeyboardProfile}|${this.studioKeyboardColorTheme?.id ?? ''}|${pickerAccentTop}|${this.whiteKeyboard}|${this.keyboardOrientation}|${this.kbWidth}|${this.kbHeight}|${cacheScale}|${this.chromaKeyBg ? 1 : 0}`;
 
       if (!this.kbCacheCanvas || this.kbCacheKey !== nextKey) {
         if (!this.kbCacheCanvas) this.kbCacheCanvas = document.createElement('canvas');
@@ -7668,14 +8010,14 @@ export class KuroCatEngine {
           cg.fill();
           cg.restore();
 
-          cg.fillStyle = mac ? finish.shell : '#24262c';
+          cg.fillStyle = mac ? finish.shell : (this.studioKeyboardColorTheme?.chassisColor ?? pSpec2d.chassisColor);
           cg.strokeStyle = '#363840';
           cg.lineWidth = 1.1;
           this.trapezoidPath(cg, topHalfW, botHalfW, -halfH, halfH, 6.5);
           cg.fill();
           cg.stroke();
 
-          cg.fillStyle = mac ? finish.plate : '#d4d6d1';
+          cg.fillStyle = mac ? finish.plate : (this.studioKeyboardColorTheme?.plateColor ?? pSpec2d.plateColor);
           this.trapezoidPath(cg, topHalfW - 5, botHalfW - 5, -halfH + 4, halfH - 4, 3.5);
           cg.fill();
 
@@ -7729,6 +8071,38 @@ export class KuroCatEngine {
         const isTailHovered = this.tailPickerHoverId === key.id;
         drawSingleKey(ctx, key, press, isTailSelected, isTailHovered, pickerAccentTop, pickerAccentSide);
       }
+    }
+
+    if (this.studioKeyboardVfx === 'combo-heatmap') {
+      for (const key of layout.keys) {
+        const heat = this.studioVfxEngine.getKeyHeat(key.id);
+        if (heat > 0.03) {
+          const rY = key.rowY ?? key.row;
+          const rSpan = key.rowSpan ?? 1;
+          const sr = isCatFacing ? layout.totalRows - (rY + rSpan) : rY;
+          const su = isCatFacing ? layout.totalUnits - (key.uStart + key.uWidth) : key.uStart;
+          const hx = -innerW / 2 + su * unitW;
+          const hy = -innerH / 2 + sr * rowH;
+          ctx.save();
+          ctx.globalAlpha = Math.min(0.68, heat * 0.72);
+          ctx.fillStyle = sampleHeatmapColorHex(heat);
+          this.roundRect(ctx, hx, hy, key.uWidth * unitW - gap, rSpan * rowH - gap, 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+    }
+    if (this.studioKeyboardVfx !== 'none') {
+      drawKeyboardVfx2D(ctx, this.studioVfxEngine, pickerAccentTop);
+    }
+    // Desk-bound Studio props (desk_left, desk_right) stay anchored to the desk surface!
+    for (const slot of ACCESSORY_SLOTS) {
+      if (!isDeskBoundSlot(slot)) continue;
+      const accId = this.studioEquipped[slot];
+      const def = accId ? this.studioAccessoryCatalog.get(accId) : undefined;
+      if (!def) continue;
+      const dx = slot === 'desk_left' ? -topHalfW - 26 : topHalfW + 26;
+      drawAccessory2D(ctx, def, dx, -6, 68, this.elapsed);
     }
 
     if (this.privacyClose > 0.08) {
@@ -8965,9 +9339,12 @@ export class KuroCatEngine {
       ctx.restore();
     };
 
+    const customSpec2d = getArchetypeAnatomy(s.speciesArchetype);
     this.drawHeadphonesBack(ctx);
-    drawCustomEar(-1, lTwitch);
-    drawCustomEar(1, rTwitch);
+    if (customSpec2d.earStyle === 'ears') {
+      drawCustomEar(-1, lTwitch);
+      drawCustomEar(1, rTwitch);
+    }
 
     ctx.shadowBlur =0; /* perf: no per-frame blur */
     ctx.shadowOffsetY = 0;
@@ -9047,7 +9424,7 @@ export class KuroCatEngine {
     // Mouth (supports w / smile / flat / open / blep / none + mouthScale + mouthOffsetY)
     const mouthBaseY = 16.6 + contour.mouthOffsetY * 7.0;
     const mScale = contour.mouthScale;
-    if (s.mouthColor && contour.mouthShape !== 'none' && customMouthOpen < 0.12) {
+    if (s.speciesArchetype !== 'frog' && s.mouthColor && contour.mouthShape !== 'none' && customMouthOpen < 0.12) {
       ctx.save();
       ctx.globalAlpha = 1 - customMouthOpen / 0.12;
       ctx.translate(wShift, mouthBaseY);
@@ -9118,7 +9495,9 @@ export class KuroCatEngine {
       }
     }
 
-    this.drawCustomEyes(ctx, s, wShift, -1 + contour.eyeOffsetY * 11.0);
+    if (s.speciesArchetype !== 'frog') {
+      this.drawCustomEyes(ctx, s, wShift, -1 + contour.eyeOffsetY * 11.0);
+    }
     this.drawHeadphonesFront(ctx);
 
     ctx.restore();

@@ -476,11 +476,14 @@ pub fn parse_hook_payload_with_session(
         || raw.get("hook_event_name").is_some()
         || raw.get("agent_action_name").is_some();
     if let Some(act_raw) = raw.get("action").and_then(|v| v.as_str()) {
-        if let Some(action) = normalize_action(act_raw) {
+        let resolved_act = normalize_action(act_raw)
+            .map(|s| s.to_string())
+            .or_else(|| crate::studio::is_known_studio_or_preset_action(act_raw));
+        if let Some(action) = resolved_act {
             return Some(AgentCompanionEvent {
                 kind: "action".to_string(),
                 status: None,
-                action: Some(action.to_string()),
+                action: Some(action),
                 source: Some(source),
                 session,
                 text: override_text,
@@ -1895,6 +1898,40 @@ fn cat_skin_properties_schema() -> Value {
     if let Value::Object(m) = sculpting {
         map.extend(m);
     }
+    let studio_skin = json!({
+        "speciesArchetype": {
+            "type": "string",
+            "enum": crate::studio::SPECIES_ARCHETYPES,
+            "description": "Character species archetype (default 'cat'). Auto-adjusts head/ear/snout/tail proportions and spring defaults."
+        },
+        "earSpring": {
+            "type": "object",
+            "description": "VRM SpringBone-compliant secondary ear/antenna spring (stiffness 0..=4.0, dragForce 0..=1.0, center defaults to 'head').",
+            "properties": {
+                "stiffness": { "type": "number", "minimum": 0.0, "maximum": 4.0 },
+                "dragForce": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                "gravityPower": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
+                "center": { "type": "string", "enum": ["head", "world"] }
+            }
+        },
+        "spritePack": {
+            "type": "object",
+            "required": ["idle"],
+            "description": "Declarative 2D sprite pack (data:image/...;base64 URI or local relative asset path).",
+            "properties": {
+                "idle": { "type": "string" },
+                "leftPaw": { "type": "string" },
+                "rightPaw": { "type": "string" },
+                "bothPaws": { "type": "string" },
+                "blink": { "type": "string" },
+                "happy": { "type": "string" },
+                "sleep": { "type": "string" }
+            }
+        }
+    });
+    if let Value::Object(m) = studio_skin {
+        map.extend(m);
+    }
     Value::Object(map)
 }
 
@@ -2011,7 +2048,11 @@ fn tool_definitions() -> Value {
                     "headphoneMode": { "type": "string", "enum": ["auto", "on", "off"], "description": "Gaming headset mode." },
                     "scale": { "type": "number", "minimum": 0.2, "maximum": 1.5 },
                     "opacity": { "type": "number", "minimum": 0.2, "maximum": 1.0, "description": "Desktop pet overall opacity from 0.2 (20%) to 1.0 (100%, default)." },
-                    "keyboardLayout": { "type": "string", "enum": ["65", "98", "108", "macbook"] },
+                    "keyboardLayout": { "type": "string", "enum": ["65", "98", "108", "macbook", "split-ergo", "compact-40"] },
+                    "keyboardProfile": { "type": "string", "enum": ["classic-mech", "low-chiclet", "retro-typewriter", "crystal-pudding", "split-ergo"], "description": "3D & 2D keyboard modeling profile." },
+                    "keyboardVfx": { "type": "string", "enum": ["none", "ripple-shockwave", "sparkle-burst", "combo-heatmap"], "description": "Keystroke visual effect mode." },
+                    "companionSkinId": { "type": ["string", "null"], "description": "Optional persistent second buddy character skin ID (or null/'none' to disable)." },
+                    "equippedAccessories": { "type": "object", "description": "Slot-to-accessoryId map across head_top, eyes, neck, desk_left, desk_right." },
                     "whiteKeyboard": { "type": "boolean", "description": "Use silver-white keycap finish when keyboardLayout is 'macbook'." },
                     "trackpadEnabled": { "type": "boolean", "description": "Show macOS Magic Trackpad visualization instead of mouse." },
                     "keyboardOrientation": { "type": "string", "enum": ["cat", "viewer"] },
@@ -2063,21 +2104,110 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "trigger_action",
-            "description": "Trigger a live expression/animation and optional speech bubble on the running desktop pet and OBS stream.",
+            "description": "Trigger a live expression, built-in Studio action preset (cheer-jump, coffee-sip, proud-nod, rage-typing, wave-hello, headbang), or any custom timeline actionId on the desktop pet and OBS stream.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["happy", "pet", "angry", "boop", "chin", "dizzy", "curious", "sleep", "wake", "tail_pat"],
-                        "description": "Expression or animation to play immediately."
+                        "description": "Built-in emotion (happy, pet, angry, boop, chin, dizzy, curious, sleep, wake, tail_pat), built-in preset (cheer-jump, coffee-sip, proud-nod, rage-typing, wave-hello, headbang), or custom actionId."
                     },
                     "text": { "type": "string", "description": "Optional floating bubble message to show with the action." },
                     "source": { "type": "string", "description": "Optional agent badge name." },
                     "session": { "type": "string", "description": "Optional session key for multi-session stacked bubbles." },
                     "sound": { "type": "boolean", "description": "Play a gentle sound if enabled." },
                     "ttlMs": { "type": "integer", "minimum": 1000, "maximum": 60000 }
+                }
+            }
+        },
+        {
+            "name": "get_studio_schema",
+            "description": "Inspect the Customization Studio schema covering speciesArchetype, earSpring, spritePack, custom action timelines, 5-slot accessories, duo interactions, and keyboard themes/VFX.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_studio_catalog",
+            "description": "List all built-in and custom Studio actions, 19+ accessories, equipped slots, duo modes, and active keyboard layout/profile/VFX.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "upsert_custom_action",
+            "description": "Create or update a declarative custom action timeline in studio.json with staging validation (durationMs 100..=30000; loop=true requires maxCycles 1..=60).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "object" },
+                    "triggerNow": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
+            "name": "delete_custom_action",
+            "description": "Delete a custom action timeline from studio.json by id.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "upsert_accessory",
+            "description": "Create or update a custom procedural 3D/2D accessory or desk prop (1..=24 primitives) in studio.json.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["accessory"],
+                "properties": {
+                    "accessory": { "type": "object" },
+                    "equip": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
+            "name": "equip_accessory",
+            "description": "Equip an accessory/prop in one of the 5 mutually exclusive slots (head_top, eyes, neck, desk_left, desk_right) or pass null/'none' to unequip.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["slot"],
+                "properties": {
+                    "slot": { "type": "string", "enum": crate::studio::ACCESSORY_SLOTS },
+                    "accessoryId": { "type": ["string", "null"] }
+                }
+            }
+        },
+        {
+            "name": "trigger_duo_interaction",
+            "description": "Trigger a universal procedural duo interaction (confrontation, high-five, sync-dance, whisper, or persistent buddy) with any built-in or custom character.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["mode"],
+                "properties": {
+                    "mode": { "type": "string", "enum": crate::studio::DUO_INTERACTION_MODES },
+                    "partnerSkinId": { "type": "string" },
+                    "text": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "set_keyboard_theme",
+            "description": "Set parametric keyboard layout (65, 98, 108, macbook, split-ergo, compact-40), 3D/2D profile (classic-mech, low-chiclet, retro-typewriter, crystal-pudding, split-ergo), and keystroke VFX (none, ripple-shockwave, sparkle-burst, combo-heatmap).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layout": { "type": "string", "enum": crate::studio::KEYBOARD_LAYOUT_IDS },
+                    "profile": { "type": "string", "enum": crate::studio::KEYBOARD_PROFILES },
+                    "vfx": { "type": "string", "enum": crate::studio::KEYBOARD_VFX_IDS }
                 }
             }
         }
@@ -2389,6 +2519,52 @@ fn execute_tool(
             if let Some(b) = args.get("liveHidePet").and_then(|v| v.as_bool()) {
                 s.live_hide_pet = s.live_capture_enabled && b;
             }
+            if let Some(prof) = args.get("keyboardProfile").and_then(|v| v.as_str()) {
+                let clean = prof.trim().to_ascii_lowercase();
+                if !crate::studio::KEYBOARD_PROFILES.contains(&clean.as_str()) {
+                    return err_text(&format!("Unknown keyboardProfile '{}'.", prof));
+                }
+                s.keyboard_profile = clean;
+            }
+            if let Some(vfx) = args.get("keyboardVfx").and_then(|v| v.as_str()) {
+                let clean = vfx.trim().to_ascii_lowercase();
+                if !crate::studio::KEYBOARD_VFX_IDS.contains(&clean.as_str()) {
+                    return err_text(&format!("Unknown keyboardVfx '{}'.", vfx));
+                }
+                s.keyboard_vfx = clean;
+            }
+            if let Some(comp_val) = args.get("companionSkinId") {
+                if comp_val.is_null() {
+                    s.companion_skin_id = None;
+                } else if let Some(comp_str) = comp_val.as_str() {
+                    let trimmed = comp_str.trim();
+                    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                        s.companion_skin_id = None;
+                    } else {
+                        let clean = sanitize_cat_id(trimmed);
+                        if !cat_exists(&clean) {
+                            return err_text(&format!("Unknown companionSkinId '{}'.", clean));
+                        }
+                        s.companion_skin_id = Some(clean);
+                    }
+                }
+            }
+            if let Some(eq_val) = args.get("equippedAccessories") {
+                let raw_map: std::collections::BTreeMap<String, Option<String>> =
+                    match serde_json::from_value(eq_val.clone()) {
+                        Ok(m) => m,
+                        Err(e) => return err_text(&format!("Invalid equippedAccessories map: {}", e)),
+                    };
+                let mut pack = crate::studio::load_studio_pack();
+                match crate::studio::normalize_and_validate_equipped(&raw_map, &pack.custom_accessories) {
+                    Ok(valid_eq) => {
+                        s.equipped_accessories = valid_eq.clone();
+                        pack.equipped_accessories = valid_eq;
+                        let _ = crate::studio::save_studio_pack_staged(pack);
+                    }
+                    Err(e) => return err_text(&e),
+                }
+            }
             save_settings(&s);
             on_change();
             ok_text(serde_json::to_value(&s).unwrap_or(json!({})))
@@ -2415,12 +2591,194 @@ fn execute_tool(
                 Some("MCP")
             };
             let Some(ev) = parse_hook_payload(args, default_src, None, None) else {
-                return err_text("Invalid 'action'. Expected one of: happy, pet, angry, boop, chin, dizzy, curious, sleep, wake, tail_pat.");
+                return err_text("Unknown 'action'. Expected a built-in emotion, built-in Studio preset (e.g. cheer-jump, coffee-sip, proud-nod, rage-typing, wave-hello, headbang), or saved custom actionId.");
             };
             on_agent_event(ev.clone());
             ok_text(json!({
                 "status": "dispatched",
                 "event": ev
+            }))
+        }
+        "get_studio_schema" => ok_text(crate::studio::studio_schema_guide()),
+        "list_studio_catalog" => ok_text(crate::studio::list_studio_catalog_payload()),
+        "upsert_custom_action" => {
+            let Some(act_val) = args.get("action") else {
+                return err_text("Missing required 'action' object.");
+            };
+            let def: crate::studio::CustomActionDef = match serde_json::from_value(act_val.clone()) {
+                Ok(d) => d,
+                Err(e) => return err_text(&format!("Invalid CustomActionDef: {}", e)),
+            };
+            match crate::studio::upsert_custom_action_entry(def) {
+                Ok((_, saved)) => {
+                    on_change();
+                    if args.get("triggerNow").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        on_agent_event(AgentCompanionEvent {
+                            kind: "action".to_string(),
+                            status: None,
+                            action: Some(saved.id.clone()),
+                            source: Some("MCP".to_string()),
+                            session: None,
+                            text: None,
+                            tool: None,
+                            auto_type: Some(false),
+                            sound: None,
+                            ttl_ms: Some(5_000),
+                            ts: now_epoch_ms(),
+                        });
+                    }
+                    ok_text(json!({ "status": "saved", "action": saved }))
+                }
+                Err(e) => err_text(&e),
+            }
+        }
+        "delete_custom_action" => {
+            let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
+                return err_text("Missing required 'id' string.");
+            };
+            match crate::studio::delete_custom_action_entry(id) {
+                Ok((_, removed)) => {
+                    if removed {
+                        on_change();
+                        ok_text(json!({ "status": "deleted", "id": crate::studio::sanitize_studio_id(id) }))
+                    } else {
+                        err_text(&format!("Custom action '{}' not found.", id))
+                    }
+                }
+                Err(e) => err_text(&e),
+            }
+        }
+        "upsert_accessory" => {
+            let Some(acc_val) = args.get("accessory") else {
+                return err_text("Missing required 'accessory' object.");
+            };
+            let def: crate::studio::AccessoryDef = match serde_json::from_value(acc_val.clone()) {
+                Ok(d) => d,
+                Err(e) => return err_text(&format!("Invalid AccessoryDef: {}", e)),
+            };
+            let slot_target = def.slot.clone();
+            match crate::studio::upsert_accessory_and_maybe_equip(
+                def,
+                args.get("equip").and_then(|v| v.as_bool()).unwrap_or(false),
+                &slot_target,
+            ) {
+                Ok((pack, saved)) => {
+                    let mut s = load_settings();
+                    s.equipped_accessories = pack.equipped_accessories.clone();
+                    save_settings(&s);
+                    on_change();
+                    ok_text(json!({
+                        "status": "saved",
+                        "accessory": saved,
+                        "equippedAccessories": s.equipped_accessories
+                    }))
+                }
+                Err(e) => err_text(&e),
+            }
+        }
+        "equip_accessory" => {
+            let Some(slot) = args.get("slot").and_then(|v| v.as_str()) else {
+                return err_text("Missing required 'slot' string.");
+            };
+            let acc_opt = match args.get("accessoryId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                _ => return err_text("'accessoryId' must be a string or null."),
+            };
+            match crate::studio::equip_studio_accessory(slot, acc_opt) {
+                Ok(pack) => {
+                    let mut s = load_settings();
+                    s.equipped_accessories = pack.equipped_accessories.clone();
+                    save_settings(&s);
+                    on_change();
+                    ok_text(json!({
+                        "status": "equipped",
+                        "slot": slot,
+                        "equippedAccessories": s.equipped_accessories
+                    }))
+                }
+                Err(e) => err_text(&e),
+            }
+        }
+        "trigger_duo_interaction" => {
+            let Some(mode_raw) = args.get("mode").and_then(|v| v.as_str()) else {
+                return err_text("Missing required 'mode' string.");
+            };
+            let mode = mode_raw.trim().to_ascii_lowercase();
+            if !crate::studio::DUO_INTERACTION_MODES.contains(&mode.as_str()) {
+                return err_text(&format!(
+                    "Invalid duo mode '{}'. Expected one of: {}.",
+                    mode_raw,
+                    crate::studio::DUO_INTERACTION_MODES.join(", ")
+                ));
+            }
+            let partner_opt = match args.get("partnerSkinId").and_then(|v| v.as_str()) {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let clean = sanitize_cat_id(raw);
+                    if !cat_exists(&clean) {
+                        return err_text(&format!("Unknown partnerSkinId '{}'.", clean));
+                    }
+                    Some(clean)
+                }
+                _ => None,
+            };
+            if mode == "buddy" {
+                let mut s = load_settings();
+                s.companion_skin_id = partner_opt.clone();
+                save_settings(&s);
+                on_change();
+            }
+            let ev = AgentCompanionEvent {
+                kind: "duo".to_string(),
+                status: None,
+                action: Some(mode.clone()),
+                source: Some("MCP".to_string()),
+                session: None,
+                text: args.get("text").and_then(|v| v.as_str()).and_then(|t| clean_short_text(t, 72)),
+                tool: partner_opt.clone(),
+                auto_type: Some(false),
+                sound: None,
+                ttl_ms: Some(5_000),
+                ts: now_epoch_ms(),
+            };
+            on_agent_event(ev.clone());
+            ok_text(json!({
+                "status": "dispatched",
+                "mode": mode,
+                "partnerSkinId": partner_opt,
+                "event": ev
+            }))
+        }
+        "set_keyboard_theme" => {
+            let mut s = load_settings();
+            if let Some(l) = args.get("layout").and_then(|v| v.as_str()) {
+                let clean = l.trim();
+                if !crate::studio::KEYBOARD_LAYOUT_IDS.contains(&clean) {
+                    return err_text(&format!("Invalid keyboard layout '{}'.", l));
+                }
+                s.keyboard_layout = clean.to_string();
+            }
+            if let Some(p) = args.get("profile").and_then(|v| v.as_str()) {
+                let clean = p.trim().to_ascii_lowercase();
+                if !crate::studio::KEYBOARD_PROFILES.contains(&clean.as_str()) {
+                    return err_text(&format!("Invalid keyboard profile '{}'.", p));
+                }
+                s.keyboard_profile = clean;
+            }
+            if let Some(v) = args.get("vfx").and_then(|v| v.as_str()) {
+                let clean = v.trim().to_ascii_lowercase();
+                if !crate::studio::KEYBOARD_VFX_IDS.contains(&clean.as_str()) {
+                    return err_text(&format!("Invalid keyboard vfx '{}'.", v));
+                }
+                s.keyboard_vfx = clean;
+            }
+            save_settings(&s);
+            on_change();
+            ok_text(json!({
+                "status": "updated",
+                "keyboardLayout": s.keyboard_layout,
+                "keyboardProfile": s.keyboard_profile,
+                "keyboardVfx": s.keyboard_vfx
             }))
         }
         _ => err_text(&format!("Unknown tool: {}", name)),

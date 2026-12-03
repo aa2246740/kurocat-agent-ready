@@ -20,6 +20,17 @@ import type { KeyboardOrientation } from './tailKeyTypes';
 export { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
 import { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
 import { t } from './i18n';
+import {
+  getKeyboardProfileSpec,
+  KeyboardVfxEngine,
+  normalizeKeyboardProfile,
+  normalizeKeyboardVfx,
+  sampleHeatmapColorHex,
+  type KeyboardProfileId,
+  type KeyboardVfxId,
+} from './studio/keyboardStudio.ts';
+import { KeyboardVfxLayer3D } from './studio/studio3d.ts';
+import type { KeyboardColorTheme } from './studio/naiwaEdition.ts';
 
 export class Spring1D {
   public x: number;
@@ -798,6 +809,17 @@ export class KeyboardAndMouse3D {
   private layoutId: KeyboardLayoutId = '65';
   private orientation: KeyboardOrientation = 'cat';
   private whiteKeyboard = false;
+  private keyboardProfile: KeyboardProfileId = 'classic-mech';
+  private keyboardVfx: KeyboardVfxId = 'none';
+  private customColorTheme: KeyboardColorTheme | null = null;
+  private chromeInstanced: THREE.InstancedMesh | null = null;
+  private readonly baseTintColor = new THREE.Color('#ffffff');
+  private readonly themeSideBase = new THREE.Color('#d4d2ca');
+  private readonly themeSideMod = new THREE.Color('#b8b6ae');
+  private readonly themeSideAccent = new THREE.Color('#d97a16');
+  private rebuildForce = false;
+  private readonly vfxEngine = new KeyboardVfxEngine();
+  private readonly vfxLayer = new KeyboardVfxLayer3D();
   private readonly macSideColor = new THREE.Color();
   public readonly pad = new Trackpad();
   private readonly padGroup = new THREE.Group();
@@ -1947,6 +1969,7 @@ export class KeyboardAndMouse3D {
     white = white && layoutId === 'macbook';
     // Skip redundant rebuild if nothing changed and meshes already exist
     if (
+      !this.rebuildForce &&
       this.sideInstanced &&
       this.layoutId === layoutId &&
       this.orientation === orientation &&
@@ -1954,6 +1977,7 @@ export class KeyboardAndMouse3D {
     ) {
       return;
     }
+    this.rebuildForce = false;
 
     this.whiteKeyboard = white;
     const finish = macbookFinishes[white ? 'white' : 'black'];
@@ -1986,13 +2010,16 @@ export class KeyboardAndMouse3D {
     this.mouseLabelLMat.needsUpdate = true;
     this.mouseLabelRMat.needsUpdate = true;
 
-    const U = layoutId === '108' ? 0.122 : layoutId === '98' ? 0.134 : 0.150;
-    const CAP = U * (mac ? 0.92 : 0.87);
+    const pSpec = getKeyboardProfileSpec(this.keyboardProfile);
+    const U = layoutId === '108' ? 0.122 : layoutId === '98' ? 0.134 : layoutId === 'compact-40' ? 0.162 : 0.150;
+    const CAP = U * (mac || this.keyboardProfile === 'low-chiclet' ? 0.92 : pSpec.roundKeycaps ? 0.82 : 0.87);
     const W = layout.totalUnits * U + 0.14;
     const D = layout.totalRows * U + 0.14;
     this.boardWidth = W;
-    this.boardH = mac ? 0.042 : 0.112;
-    this.capH = mac ? 0.016 : layoutId === '108' ? 0.048 : layoutId === '98' ? 0.052 : 0.056;
+    this.boardH = (mac ? 0.042 : 0.112) * pSpec.boardHeightScale;
+    this.capH = (mac ? 0.016 : layoutId === '108' ? 0.048 : layoutId === '98' ? 0.052 : 0.056) * pSpec.capHeightScale;
+    this.capSideMat.transparent = pSpec.puddingSkirtGlow;
+    this.capSideMat.opacity = pSpec.puddingSkirtGlow ? 0.76 : 1.0;
 
     this.boardGroup.position.set(0.24, 0.015, 1.08);
     this.padHome
@@ -2018,15 +2045,42 @@ export class KeyboardAndMouse3D {
     kbShadow.position.set(0, 0.002, 0.025);
     this.boardDisposables.push(kbShadowGeo);
 
-    // Merge baseChassis + topBezel + plate into 1 single vertex-colored draw call!
-    const baseGeo = makeRoundedSlabGeo(W, D, this.boardH, 0.068, 0);
-    const bezelGeo = makeRoundedSlabGeo(W - 0.014, D - 0.014, 0.014, 0.060, this.boardH - 0.008);
-    const plateGeo = makeRoundedSlabGeo(W - 0.062, D - 0.062, 0.008, 0.044, this.boardH + 0.004);
-    const chassisGeo = mergeStaticGeometries([
-      { geo: baseGeo, color: mac ? finish.base : '#202229' },
-      { geo: bezelGeo, color: mac ? finish.bezel : '#2c2f38' },
-      { geo: plateGeo, color: mac ? finish.plate : '#181a20' },
-    ]);
+    const cChassis = mac ? finish.base : (this.customColorTheme?.chassisColor ?? pSpec.chassisColor);
+    const cBezel = mac ? finish.bezel : (this.customColorTheme?.bezelColor ?? pSpec.bezelColor);
+    const cPlate = mac ? finish.plate : (this.customColorTheme?.plateColor ?? pSpec.plateColor);
+    const isSplitBoard = layoutId === 'split-ergo' || this.keyboardProfile === 'split-ergo';
+
+    let baseGeo: THREE.BufferGeometry;
+    let bezelGeo: THREE.BufferGeometry;
+    let plateGeo: THREE.BufferGeometry;
+    let chassisGeo: THREE.BufferGeometry;
+
+    if (isSplitBoard && !mac) {
+      const halfW = W * 0.445;
+      const shiftX = W * 0.275;
+      baseGeo = makeRoundedSlabGeo(halfW, D, this.boardH, 0.056, 0);
+      bezelGeo = makeRoundedSlabGeo(halfW - 0.014, D - 0.014, 0.014, 0.048, this.boardH - 0.008);
+      plateGeo = makeRoundedSlabGeo(halfW - 0.054, D - 0.054, 0.008, 0.036, this.boardH + 0.004);
+      const mL = new THREE.Matrix4().makeTranslation(-shiftX, 0, 0).multiply(new THREE.Matrix4().makeRotationZ(-0.045));
+      const mR = new THREE.Matrix4().makeTranslation(shiftX, 0, 0).multiply(new THREE.Matrix4().makeRotationZ(0.045));
+      chassisGeo = mergeStaticGeometries([
+        { geo: baseGeo, matrix: mL, color: cChassis },
+        { geo: bezelGeo, matrix: mL, color: cBezel },
+        { geo: plateGeo, matrix: mL, color: cPlate },
+        { geo: baseGeo, matrix: mR, color: cChassis },
+        { geo: bezelGeo, matrix: mR, color: cBezel },
+        { geo: plateGeo, matrix: mR, color: cPlate },
+      ]);
+    } else {
+      baseGeo = makeRoundedSlabGeo(W, D, this.boardH, 0.068, 0);
+      bezelGeo = makeRoundedSlabGeo(W - 0.014, D - 0.014, 0.014, 0.060, this.boardH - 0.008);
+      plateGeo = makeRoundedSlabGeo(W - 0.062, D - 0.062, 0.008, 0.044, this.boardH + 0.004);
+      chassisGeo = mergeStaticGeometries([
+        { geo: baseGeo, color: cChassis },
+        { geo: bezelGeo, color: cBezel },
+        { geo: plateGeo, color: cPlate },
+      ]);
+    }
     if (mac) {
       // Bake a broad anodized-aluminum highlight into the shared chassis vertex colors.
       const position = chassisGeo.attributes.position;
@@ -2047,12 +2101,27 @@ export class KeyboardAndMouse3D {
     const keyCount = layout.keys.length;
     const atlas = getKeycapAtlas(layoutId, layout.keys, isCatFacing, white);
 
-    const chiclet = mac ? makeChicletGeometry() : null;
+    const useChiclet = mac || this.keyboardProfile === 'low-chiclet';
+    const chiclet = useChiclet ? makeChicletGeometry() : null;
     if (chiclet) this.boardDisposables.push(chiclet.side);
-    const sideInst = new THREE.InstancedMesh(chiclet?.side ?? this.capSideGeo, this.capSideMat, keyCount);
+    let roundCapSide: THREE.CylinderGeometry | null = null;
+    let roundCapTop: THREE.CircleGeometry | null = null;
+    if (!chiclet && pSpec.roundKeycaps) {
+      roundCapSide = new THREE.CylinderGeometry(0.42, 0.46, 1, 20, 1, true);
+      roundCapSide.translate(0, 0.5, 0);
+      roundCapTop = new THREE.CircleGeometry(0.42, 20);
+      roundCapTop.rotateX(-Math.PI / 2);
+      roundCapTop.translate(0, 1.0, 0);
+      this.boardDisposables.push(roundCapSide);
+    }
+    const sideInst = new THREE.InstancedMesh(
+      chiclet?.side ?? roundCapSide ?? this.capSideGeo,
+      this.capSideMat,
+      keyCount,
+    );
     sideInst.frustumCulled = false;
 
-    const topGeo = chiclet?.top ?? this.capTopBaseGeo.clone();
+    const topGeo = chiclet?.top ?? roundCapTop ?? this.capTopBaseGeo.clone();
     const uvRects = new Float32Array(keyCount * 4);
     const tints = new Float32Array(keyCount * 3);
     const uvAttr = new THREE.InstancedBufferAttribute(uvRects, 4);
@@ -2074,8 +2143,19 @@ export class KeyboardAndMouse3D {
       const uCenter = spec.uStart + spec.uWidth * 0.5;
       const rCenter = rY + rSpan * 0.5;
 
-      const screenU = isCatFacing ? layout.totalUnits - uCenter : uCenter;
-      const screenR = isCatFacing ? layout.totalRows - rCenter : rCenter;
+      let effU = uCenter;
+      let effR = rCenter;
+      let rotRad = 0;
+      if (spec.r && Number.isFinite(spec.r) && typeof spec.rx === 'number' && typeof spec.ry === 'number') {
+        const rad = (spec.r * Math.PI) / 180;
+        const du = uCenter - spec.rx;
+        const dr = rCenter - spec.ry;
+        effU = spec.rx + du * Math.cos(rad) - dr * Math.sin(rad);
+        effR = spec.ry + du * Math.sin(rad) + dr * Math.cos(rad);
+        rotRad = -rad;
+      }
+      const screenU = isCatFacing ? layout.totalUnits - effU : effU;
+      const screenR = isCatFacing ? layout.totalRows - effR : effR;
 
       const x = (screenU - layout.totalUnits * 0.5) * U;
       const z = (screenR - layout.totalRows * 0.5) * U;
@@ -2084,22 +2164,35 @@ export class KeyboardAndMouse3D {
       const scaleZ = Math.max(0.06, rSpan * U - (U - CAP));
 
       this.tmpPos.set(x, baseY, z);
+      this.tmpQuat.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, rotRad);
       this.tmpScale.set(scaleX, scaleY, scaleZ);
       this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.tmpQuat.identity();
       sideInst.setMatrixAt(i, this.tmpMat);
       topInst.setMatrixAt(i, this.tmpMat);
 
       const accent: 'base' | 'mod' | 'orange' =
         spec.accent === 'orange' ? 'orange' : spec.accent === 'mod' ? 'mod' : 'base';
+      if (this.customColorTheme) {
+        this.themeSideBase.set(this.customColorTheme.keySideBase);
+        this.themeSideMod.set(this.customColorTheme.keySideMod);
+        this.themeSideAccent.set(this.customColorTheme.keySideAccent);
+      }
       sideInst.setColorAt(
         i,
         mac
           ? this.macSideColor
-          : accent === 'orange'
-            ? this.sideColorOrange
-            : accent === 'mod'
-              ? this.sideColorMod
-              : this.sideColorBase,
+          : this.customColorTheme
+            ? accent === 'orange'
+              ? this.themeSideAccent
+              : accent === 'mod'
+                ? this.themeSideMod
+                : this.themeSideBase
+            : accent === 'orange'
+              ? this.sideColorOrange
+              : accent === 'mod'
+                ? this.sideColorMod
+                : this.sideColorBase,
       );
 
       const legendText = spec.id === 'space' ? '' : spec.id === 'esc' ? 'Esc' : spec.label;
@@ -2109,9 +2202,9 @@ export class KeyboardAndMouse3D {
       uvRects[i * 4 + 2] = rect[2];
       uvRects[i * 4 + 3] = rect[3];
 
-      tints[i * 3] = 1;
-      tints[i * 3 + 1] = 1;
-      tints[i * 3 + 2] = 1;
+      tints[i * 3] = this.baseTintColor.r;
+      tints[i * 3 + 1] = this.baseTintColor.g;
+      tints[i * 3 + 2] = this.baseTintColor.b;
 
       const entry: KeyEntry3D = {
         spec,
@@ -2132,11 +2225,29 @@ export class KeyboardAndMouse3D {
     sideInst.instanceMatrix.needsUpdate = true;
     if (sideInst.instanceColor) sideInst.instanceColor.needsUpdate = true;
     topInst.instanceMatrix.needsUpdate = true;
+    this.chromeInstanced = null;
+    if (!chiclet && pSpec.chromeRing) {
+      const ringGeo = new THREE.TorusGeometry(0.445, 0.048, 8, 22);
+      ringGeo.rotateX(Math.PI / 2);
+      ringGeo.translate(0, 1.01, 0);
+      const ringMat = new THREE.MeshBasicMaterial({ color: '#e2e8f0' });
+      const ringInst = new THREE.InstancedMesh(ringGeo, ringMat, keyCount);
+      ringInst.frustumCulled = false;
+      for (let i = 0; i < keyCount; i++) {
+        sideInst.getMatrixAt(i, this.tmpMat);
+        ringInst.setMatrixAt(i, this.tmpMat);
+      }
+      ringInst.instanceMatrix.needsUpdate = true;
+      this.chromeInstanced = ringInst;
+      this.boardDisposables.push(ringGeo, ringMat, ringInst);
+      this.boardGroup.add(ringInst);
+    }
+
     this.sideInstanced = sideInst;
     this.topInstanced = topInst;
     this.topTintAttr = tintAttr;
     this.topTintArray = tints;
-    this.boardGroup.add(sideInst, topInst);
+    this.boardGroup.add(sideInst, topInst, this.vfxLayer.group);
 
     // Privacy dark frosted shield over the 3D keyboard
     const privGeo = new THREE.PlaneGeometry(W - 0.08, D - 0.08);
@@ -2150,6 +2261,36 @@ export class KeyboardAndMouse3D {
 
     this.deskGroup.updateMatrixWorld(false);
     this.boardGroup.updateMatrixWorld(false);
+  }
+
+  public setStudioTheme(profile: KeyboardProfileId, vfx: KeyboardVfxId): void {
+    const nextProf = normalizeKeyboardProfile(profile);
+    const nextVfx = normalizeKeyboardVfx(vfx);
+    if (nextVfx !== this.keyboardVfx) {
+      this.keyboardVfx = nextVfx;
+      if (nextVfx === 'none') {
+        this.vfxEngine.clear();
+      }
+    }
+    if (nextProf !== this.keyboardProfile) {
+      this.keyboardProfile = nextProf;
+      this.rebuildForce = true;
+      this.rebuildBoard(this.layoutId, this.orientation, this.whiteKeyboard);
+    }
+  }
+
+  public setColorTheme(theme: KeyboardColorTheme | null): void {
+    this.customColorTheme = theme;
+    this.baseTintColor.set(theme?.keyTopTint ?? '#ffffff');
+    if (theme) {
+      this.setAccentColors(theme.accentPrimary, theme.accentSecondary);
+    }
+    this.rebuildForce = true;
+    this.rebuildBoard(this.layoutId, this.orientation, this.whiteKeyboard);
+  }
+
+  public hasActiveVfx(): boolean {
+    return this.keyboardVfx !== 'none' && this.vfxEngine.hasAnyActiveEffect();
   }
 
   public getLayoutId(): KeyboardLayoutId {
@@ -2230,11 +2371,15 @@ export class KeyboardAndMouse3D {
   public setKeyDown(id: string, down: boolean): void {
     const k = this.keys.get(id);
     if (!k) return;
+    const rising = down && !k.down;
     if (k.down !== down) {
       k.down = down;
       this.activeKeys.add(k);
     } else if (down) {
       this.activeKeys.add(k);
+    }
+    if (rising && this.keyboardVfx !== 'none') {
+      this.vfxEngine.triggerKeyPress(this.keyboardVfx, id, k.x, k.z, 0.42);
     }
   }
 
@@ -2349,14 +2494,30 @@ export class KeyboardAndMouse3D {
           this.activeKeys.delete(k);
         }
 
+        const rotDeg = k.spec.r && Number.isFinite(k.spec.r) ? k.spec.r : 0;
+        if (rotDeg !== 0) {
+          this.tmpQuat.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, -(rotDeg * Math.PI) / 180);
+        } else {
+          this.tmpQuat.identity();
+        }
         this.tmpPos.set(k.x, baseY - k.depth, k.z);
         this.tmpScale.set(k.scaleX, k.scaleY, k.scaleZ);
         this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        this.tmpQuat.identity();
         this.sideInstanced.setMatrixAt(k.index, this.tmpMat);
         this.topInstanced.setMatrixAt(k.index, this.tmpMat);
+        if (this.chromeInstanced) {
+          this.chromeInstanced.setMatrixAt(k.index, this.tmpMat);
+        }
         matrixDirty = true;
 
-        this.tmpCol.copy(this.whiteColor).lerp(this.hitColor, k.glow * 0.90);
+        const heat = this.keyboardVfx === 'combo-heatmap' ? this.vfxEngine.getKeyHeat(k.spec.id) : 0;
+        if (heat > 0.02) {
+          this.tmpCol.set(sampleHeatmapColorHex(heat));
+          if (settled) this.activeKeys.add(k);
+        } else {
+          this.tmpCol.copy(this.baseTintColor).lerp(this.hitColor, k.glow * 0.90);
+        }
         const off = k.index * 3;
         this.topTintArray[off] = this.tmpCol.r;
         this.topTintArray[off + 1] = this.tmpCol.g;
@@ -2367,10 +2528,25 @@ export class KeyboardAndMouse3D {
       if (matrixDirty) {
         this.sideInstanced.instanceMatrix.needsUpdate = true;
         this.topInstanced.instanceMatrix.needsUpdate = true;
+        if (this.chromeInstanced) this.chromeInstanced.instanceMatrix.needsUpdate = true;
       }
       if (tintDirty) {
         this.topTintAttr.needsUpdate = true;
       }
+    }
+
+    if (this.keyboardVfx !== 'none') {
+      this.vfxEngine.step(dt);
+      this.vfxLayer.sync(
+        this.vfxEngine,
+        this.boardH + this.capH + 0.016,
+        `#${this.hitColor.getHexString()}`,
+      );
+    } else {
+      this.vfxLayer.group.visible = false;
+    }
+    if (this.keyboardVfx !== 'none') {
+      this.vfxLayer.group.visible = true;
     }
 
     if (this.privacyPlate) {
@@ -2621,6 +2797,7 @@ export class KeyboardAndMouse3D {
     this.capSideMat.dispose();
     this.chassisMat.dispose();
     this.tabletPadTex.dispose();
+    this.vfxLayer.dispose();
     this.kbShadowMat.dispose();
     disposeKeyboardCaches();
   }

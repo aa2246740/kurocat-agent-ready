@@ -278,6 +278,18 @@ gh secret set MACOS_SIGNING_CERT_PASSWORD < /path/outside/repo/kurocat-signing/k
 
 </details>
 
+## 🎨 Customization Studio（AI Agent 全维度客制化架构）
+
+KuroCat 内置声明式 Customization Studio，任何支持 MCP 的 AI Agent 均可通过本地 `127.0.0.1:27420/mcp` 或 `--mcp` 实时定制并热重载五大能力（详见 [docs/STUDIO_CUSTOMIZATION.md](docs/STUDIO_CUSTOMIZATION.md)）：
+
+- **多物种原型与 2D SpritePack**：内置 `cat / bunny / bear / shiba / frog / penguin / robot` 7 种解剖学原型、`center: 'head'` 防乱甩耳朵弹簧与声明式 2D 贴图包。
+- **声明式动作时间轴**：15 骨骼通道关键帧插值、粒子/音效事件轨道与 6 款开箱即用预设（`cheer-jump`、`coffee-sip`、`proud-nod`、`rage-typing`、`wave-hello`、`headbang`）。
+- **五槽位互斥配件与桌面道具**：角色跟随槽位（`head_top / eyes / neck`）与稳立桌面的固定道具槽位（`desk_left / desk_right`），内置 19 款 3D/2D 配件并支持最多 24 原语组合。
+- **全角色通用双宠互动**：支持 `confrontation / high-five / sync-dance / whisper` 以及 `companionSkinId` 常驻双宠陪打字。
+- **参数化分体/紧凑键盘与按键 VFX**：新增 `split-ergo`、`compact-40` 配列、5 种 3D/2D 键帽建模外观及受界对象池按键特效（`ripple-shockwave / sparkle-burst / combo-heatmap`）。
+
+---
+
 ## 📄 开源协议与致谢
 
 本项目基于 [MIT License](LICENSE) 开源，完全免费。如果这只桌面小猫陪你写代码、办公或直播时带来过好心情，欢迎点一颗 ⭐ 支持持续维护！

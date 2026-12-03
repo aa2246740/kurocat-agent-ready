@@ -207,6 +207,14 @@ pub struct CatSkinConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_chubbiness: Option<f64>,
 
+    // Studio Customization v1.0: species archetype, head-space ear spring, and 2D sprite pack
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub species_archetype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ear_spring: Option<crate::studio::EarSpringConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sprite_pack: Option<crate::studio::SpritePackConfig>,
+
     // Unique pet birthmarks / patches
     #[serde(default)]
     pub spots: Vec<CatSpot>,
@@ -243,6 +251,23 @@ pub fn sanitize_cat_id(raw: &str) -> String {
 
 pub fn builtin_cats() -> Vec<CatSkinConfig> {
     vec![
+        CatSkinConfig {
+            id: "naiwa".to_string(),
+            name: "奶蛙".to_string(),
+            emoji: Some("🐸".to_string()),
+            builtin: true,
+            fur_color: "#f5c542".to_string(),
+            fur_secondary_color: Some("#fae8b4".to_string()),
+            pattern: Some("solid".to_string()),
+            eye_color_top: "#6b9e78".to_string(),
+            eye_color_bottom: Some("#8fc29a".to_string()),
+            pupil_color: Some("#111613".to_string()),
+            arm_color: Some("#f5c542".to_string()),
+            paw_color: Some("#5e5028".to_string()),
+            accent_color: Some("#d946ef".to_string()),
+            accent_side_color: Some("#9333ea".to_string()),
+            ..Default::default()
+        },
         CatSkinConfig {
             id: "black".to_string(),
             name: "小黑猫".to_string(),
@@ -752,6 +777,20 @@ pub fn sanitize_and_validate_cat(cat: &mut CatSkinConfig) -> Result<(), String> 
     validate_opt_color("armCreaseColor", &mut cat.arm_crease_color)?;
     validate_opt_color("accentColor", &mut cat.accent_color)?;
     validate_opt_color("accentSideColor", &mut cat.accent_side_color)?;
+
+    if let Some(sp_raw) = cat.species_archetype.as_deref() {
+        if sp_raw.trim().is_empty() {
+            cat.species_archetype = None;
+        } else {
+            cat.species_archetype = Some(crate::studio::validate_species_archetype(sp_raw)?);
+        }
+    }
+    if let Some(spring) = cat.ear_spring.as_mut() {
+        crate::studio::validate_ear_spring(spring)?;
+    }
+    if let Some(pack) = cat.sprite_pack.as_mut() {
+        crate::studio::validate_sprite_pack(pack)?;
+    }
 
     if let Some(pat) = cat.pattern.as_deref() {
         let clean = pat.trim().to_ascii_lowercase();
