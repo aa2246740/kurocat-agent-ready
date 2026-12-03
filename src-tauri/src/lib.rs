@@ -6912,6 +6912,7 @@ fn start_hit_test_loop(
         let mut last_effective_locked = false;
         let mut last_cursor_emit = Instant::now() - Duration::from_secs(1);
         let mut sleep_ms: u64 = 25;
+        let mut idle_cursor_ticks: u16 = 0;
         #[cfg(windows)]
         let mut drift_ticks: u8 = 0;
         #[cfg(windows)]
@@ -7015,7 +7016,7 @@ fn start_hit_test_loop(
                 macos_window_geom_cache()
                     .lock()
                     .ok()
-                    .and_then(|g| g.get_fresh(Instant::now(), Duration::from_millis(400)))
+                    .and_then(|g| g.get_fresh(Instant::now(), Duration::from_millis(1500)))
             } else {
                 None
             };
@@ -7610,7 +7611,7 @@ fn start_hit_test_loop(
             // Desktop client or fullscreen game is frontmost, then restore promptly.
             #[cfg(target_os = "macos")]
             if always_on_top && !is_menu && picker_bounds.is_none() && !is_drag {
-                if unix_last_rdp_check.elapsed() >= Duration::from_millis(450) {
+                if unix_last_rdp_check.elapsed() >= Duration::from_millis(1200) {
                     unix_last_rdp_check = Instant::now();
                     let should_yield = macos_window::frontmost_is_remote_desktop()
                         || macos_window::frontmost_is_fullscreen_game();
@@ -7943,8 +7944,13 @@ fn start_hit_test_loop(
                 );
             }
 
-            // Adaptive polling interval: fast 25ms near/over pet window, low-overhead 50-80ms elsewhere!
+            // Adaptive polling interval: fast 25ms near/over pet window, progressive 50-120ms backoff when cursor stays idle away from pet
             let near_window = rx >= -0.15 && rx <= 1.15 && ry >= -0.15 && ry <= 1.15;
+            if cursor_moved || state_changed || near_window || is_drag || is_menu {
+                idle_cursor_ticks = 0;
+            } else {
+                idle_cursor_ticks = idle_cursor_ticks.saturating_add(1);
+            }
             #[cfg(target_os = "macos")]
             let mac_drag_armed = mac_press_start.is_some();
             #[cfg(not(target_os = "macos"))]
@@ -7958,7 +7964,9 @@ fn start_hit_test_loop(
                 || alt_override
             {
                 25
-            } else if game_now {
+            } else if idle_cursor_ticks >= 24 {
+                120
+            } else if game_now || idle_cursor_ticks >= 10 {
                 80
             } else {
                 50
@@ -8157,7 +8165,7 @@ fn win_elevated_webview2_user_data_folder(
     exe_dir: &std::path::Path,
 ) -> std::path::PathBuf {
     local_app_data
-        .map(|base| base.join("com.kurocat.pet").join("EBWebView-Admin"))
+        .map(|base| base.join("com.aa2246740.kurocat-naiwa").join("EBWebView-Admin"))
         .unwrap_or_else(|| exe_dir.join("WebView2Data-Admin"))
 }
 
@@ -10700,7 +10708,7 @@ mod side_menu_layout_tests {
         let isolated = super::win_elevated_webview2_user_data_folder(Some(local), exe_dir);
         assert_eq!(
             isolated,
-            std::path::PathBuf::from(r"C:\Users\alice\AppData\Local\com.kurocat.pet\EBWebView-Admin")
+            std::path::PathBuf::from(r"C:\Users\alice\AppData\Local\com.aa2246740.kurocat-naiwa\EBWebView-Admin")
         );
         let fallback = super::win_elevated_webview2_user_data_folder(None, exe_dir);
         assert_eq!(

@@ -3433,7 +3433,7 @@ pub mod macos_hook {
         }
     }
 
-    const MACOS_BUNDLE_ID: &str = "com.kurocat.pet";
+    const MACOS_BUNDLE_ID: &str = "com.aa2246740.kurocat-naiwa";
 
     fn current_macos_app_bundle() -> Option<std::path::PathBuf> {
         let exe = std::env::current_exe().ok()?;

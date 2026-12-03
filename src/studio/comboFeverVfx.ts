@@ -101,6 +101,26 @@ function formatReadableKeyLabel(raw: string, keyId?: string): string {
   return raw;
 }
 
+export const COMBO_FEVER_CONFIG = {
+  // 提高满值连击数与各档位阈值、缩短停顿宽限，避免日常敲字轻易进入「極·限界突破!!」
+  maxHits: 72,
+  lv1Energy: 0.25, // 约 18 连击
+  lv2Energy: 0.62, // 约 45 连击
+  lv3Energy: 0.95, // 约 69 连击
+  decayGraceSec: 0.95,
+  decayRatePerSec: 0.42,
+} as const;
+
+function resolveComboTier(energy: number): ComboFeverTier {
+  return energy >= COMBO_FEVER_CONFIG.lv3Energy
+    ? 3
+    : energy >= COMBO_FEVER_CONFIG.lv2Energy
+      ? 2
+      : energy >= COMBO_FEVER_CONFIG.lv1Energy
+        ? 1
+        : 0;
+}
+
 export class ComboFeverController {
   public combo = 0;
   public energy = 0;
@@ -148,12 +168,9 @@ export class ComboFeverController {
     this.combo += 1;
     this.timeSinceLastHit = 0;
 
-    this.energy = clamp(this.combo / 26, 0, 1);
+    this.energy = clamp(this.combo / COMBO_FEVER_CONFIG.maxHits, 0, 1);
     const prevTier = this.tier;
-    this.tier =
-      this.energy >= 0.94 ? 3 :
-      this.energy >= 0.60 ? 2 :
-      this.energy >= 0.22 ? 1 : 0;
+    this.tier = resolveComboTier(this.energy);
 
     const keyId = opts?.keyId ?? label;
     const readable = formatReadableKeyLabel(label, keyId);
@@ -289,17 +306,14 @@ export class ComboFeverController {
     if (this.tier === 3) this.tier3Elapsed += safeDt; else this.tier3Elapsed = 0;
     this.timeSinceLastHit += safeDt;
 
-    if (this.timeSinceLastHit > 1.25) {
-      this.energy = Math.max(0, this.energy - safeDt * 0.38);
+    if (this.timeSinceLastHit > COMBO_FEVER_CONFIG.decayGraceSec) {
+      this.energy = Math.max(0, this.energy - safeDt * COMBO_FEVER_CONFIG.decayRatePerSec);
       if (this.energy <= 0.02) {
         this.combo = 0;
       } else {
-        this.combo = Math.round(this.energy * 26);
+        this.combo = Math.round(this.energy * COMBO_FEVER_CONFIG.maxHits);
       }
-      this.tier =
-        this.energy >= 0.94 ? 3 :
-        this.energy >= 0.60 ? 2 :
-        this.energy >= 0.22 ? 1 : 0;
+      this.tier = resolveComboTier(this.energy);
     }
 
     const rate = 1 - Math.exp(-14 * safeDt);
@@ -326,6 +340,12 @@ export class ComboFeverController {
       this.bursts[i].age += safeDt;
       if (this.bursts[i].age >= this.bursts[i].dur) this.bursts.splice(i, 1);
     }
+  }
+
+  public hasActiveVisuals(showKeyBubbles: boolean): boolean {
+    if (this.tier >= 1) return true;
+    if (this.callouts.length > 0 || this.sparks.length > 0 || this.bursts.length > 0) return true;
+    return showKeyBubbles && this.popups.length > 0;
   }
 }
 
@@ -412,6 +432,78 @@ function drawComicAngerMark(ctx: CanvasRenderingContext2D, x: number, y: number,
   ctx.restore();
 }
 
+// 模块级预分配缓冲与字宽缓存，消除 LV.3 MAX 雷电与按键气泡每帧 GC 分配
+const KEYCAP_TEXT_WIDTH_CACHE = new Map<string, number>();
+const LIGHTNING_BOLT_CONFIGS = [
+  { ox: -205, oy: 45,  dx: -1.15, dy: -0.85, scale: 1.15 },
+  { ox:  205, oy: 20,  dx:  1.20, dy: -0.80, scale: 1.10 },
+  { ox: -245, oy: 155, dx: -1.30, dy:  0.15, scale: 0.95 },
+  { ox:  235, oy: 145, dx:  1.25, dy:  0.18, scale: 0.95 },
+  { ox: -160, oy: 205, dx:  1.45, dy:  0.08, scale: 0.80 },
+] as const;
+const LIGHTNING_PTS_X = new Float32Array(12);
+const LIGHTNING_PTS_Y = new Float32Array(12);
+const LIGHTNING_FORK_X = new Float32Array(4);
+const LIGHTNING_FORK_Y = new Float32Array(4);
+const LIGHTNING_LEFT_X = new Float32Array(12);
+const LIGHTNING_LEFT_Y = new Float32Array(12);
+const LIGHTNING_RIGHT_X = new Float32Array(12);
+const LIGHTNING_RIGHT_Y = new Float32Array(12);
+
+function measureKeycapTextWidth(ctx: CanvasRenderingContext2D, font: string, label: string): number {
+  const key = `${font}|${label}`;
+  let w = KEYCAP_TEXT_WIDTH_CACHE.get(key);
+  if (w === undefined) {
+    ctx.font = font;
+    w = ctx.measureText(label).width;
+    if (KEYCAP_TEXT_WIDTH_CACHE.size > 256) KEYCAP_TEXT_WIDTH_CACHE.clear();
+    KEYCAP_TEXT_WIDTH_CACHE.set(key, w);
+  }
+  return w;
+}
+
+function drawSharpLightningFromBuffers(
+  ctx: CanvasRenderingContext2D,
+  xs: Float32Array,
+  ys: Float32Array,
+  count: number,
+  rootHalfW: number
+): void {
+  if (count < 2) return;
+  const invLast = 1 / (count - 1);
+  const buildRibbon = (scaleW: number) => {
+    for (let i = 0; i < count; i++) {
+      const u = i * invLast;
+      const hw = rootHalfW * scaleW * Math.pow(1.0 - u, 1.25);
+      const prevIdx = i > 0 ? i - 1 : 0;
+      const nextIdx = i + 1 < count ? i + 1 : count - 1;
+      const tx = xs[nextIdx] - xs[prevIdx];
+      const ty = ys[nextIdx] - ys[prevIdx];
+      const len = Math.hypot(tx, ty) + 1e-6;
+      const nx = -ty / len;
+      const ny = tx / len;
+      LIGHTNING_LEFT_X[i] = xs[i] + nx * hw;
+      LIGHTNING_LEFT_Y[i] = ys[i] + ny * hw;
+      LIGHTNING_RIGHT_X[i] = xs[i] - nx * hw;
+      LIGHTNING_RIGHT_Y[i] = ys[i] - ny * hw;
+    }
+    ctx.beginPath();
+    ctx.moveTo(LIGHTNING_LEFT_X[0], LIGHTNING_LEFT_Y[0]);
+    for (let i = 1; i < count; i++) ctx.lineTo(LIGHTNING_LEFT_X[i], LIGHTNING_LEFT_Y[i]);
+    for (let i = count - 1; i >= 0; i--) ctx.lineTo(LIGHTNING_RIGHT_X[i], LIGHTNING_RIGHT_Y[i]);
+    ctx.closePath();
+  };
+  buildRibbon(2.1);
+  ctx.fillStyle = '#2e0854';
+  ctx.fill();
+  buildRibbon(1.4);
+  ctx.fillStyle = '#d946ef';
+  ctx.fill();
+  buildRibbon(0.55);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+}
+
 export function renderComboFeverOverlay2D(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -451,71 +543,28 @@ export function renderComboFeverOverlay2D(
       ctx.fill();
     }
 
-    // Sharp Filled-Polygon Anime Lightning Arcs (continuous needle-sharp taper, ZERO bamboo joints, strictly outside head/eyes + keyboard arcs!)
-    const drawSharpLightning = (pts: Array<[number, number]>, rootHalfW: number) => {
-      if (pts.length < 2) return;
-      const buildRibbon = (scaleW: number) => {
-        const left: Array<[number, number]> = [];
-        const right: Array<[number, number]> = [];
-        for (let i = 0; i < pts.length; i++) {
-          const u = i / (pts.length - 1);
-          const hw = rootHalfW * scaleW * Math.pow(1.0 - u, 1.25);
-          const pPrev = pts[Math.max(0, i - 1)];
-          const pNext = pts[Math.min(pts.length - 1, i + 1)];
-          const tx = pNext[0] - pPrev[0];
-          const ty = pNext[1] - pPrev[1];
-          const len = Math.hypot(tx, ty) + 1e-6;
-          const nx = -ty / len;
-          const ny = tx / len;
-          left.push([pts[i][0] + nx * hw, pts[i][1] + ny * hw]);
-          right.push([pts[i][0] - nx * hw, pts[i][1] - ny * hw]);
-        }
-        ctx.beginPath();
-        ctx.moveTo(left[0][0], left[0][1]);
-        for (let i = 1; i < left.length; i++) ctx.lineTo(left[i][0], left[i][1]);
-        for (let i = right.length - 1; i >= 0; i--) ctx.lineTo(right[i][0], right[i][1]);
-        ctx.closePath();
-      };
-      buildRibbon(2.1);
-      ctx.fillStyle = '#2e0854';
-      ctx.fill();
-      buildRibbon(1.4);
-      ctx.fillStyle = '#d946ef';
-      ctx.fill();
-      buildRibbon(0.55);
-      ctx.fillStyle = '#ffffff';
-      ctx.fill();
-    };
-
     const boltSeed = Math.floor(t * 14);
     // All origins placed strictly OUTSIDE Naiwa's head/eyes (|ox| >= 195) + 2 keyboard-skimming arcs!
-    const boltConfigs = [
-      { ox: -205, oy: 45,  dx: -1.15, dy: -0.85, scale: 1.15 },
-      { ox:  205, oy: 20,  dx:  1.20, dy: -0.80, scale: 1.10 },
-      { ox: -245, oy: 155, dx: -1.30, dy:  0.15, scale: 0.95 },
-      { ox:  235, oy: 145, dx:  1.25, dy:  0.18, scale: 0.95 },
-      { ox: -160, oy: 205, dx:  1.45, dy:  0.08, scale: 0.80 },
-    ];
-    for (let b = 0; b < boltConfigs.length; b++) {
-      const cfg = boltConfigs[b];
+    for (let b = 0; b < LIGHTNING_BOLT_CONFIGS.length; b++) {
+      const cfg = LIGHTNING_BOLT_CONFIGS[b];
       const rng = mulberry32(boltSeed * 97 + b * 61 + 23);
-      const pts: Array<[number, number]> = [[cx + cfg.ox * uiScale, cy + cfg.oy * uiScale]];
+      LIGHTNING_PTS_X[0] = cx + cfg.ox * uiScale;
+      LIGHTNING_PTS_Y[0] = cy + cfg.oy * uiScale;
       for (let s = 1; s <= 6; s++) {
-        const prev = pts[s - 1];
         const zig = (s % 2 === 0 ? 1 : -1) * (12 + rng() * 16);
-        pts.push([
-          prev[0] + (cfg.dx * 22 - cfg.dy * zig * 0.5) * cfg.scale * uiScale,
-          prev[1] + (cfg.dy * 22 + cfg.dx * zig * 0.5) * cfg.scale * uiScale,
-        ]);
+        LIGHTNING_PTS_X[s] = LIGHTNING_PTS_X[s - 1] + (cfg.dx * 22 - cfg.dy * zig * 0.5) * cfg.scale * uiScale;
+        LIGHTNING_PTS_Y[s] = LIGHTNING_PTS_Y[s - 1] + (cfg.dy * 22 + cfg.dx * zig * 0.5) * cfg.scale * uiScale;
       }
-      drawSharpLightning(pts, 4.2 * cfg.scale * uiScale);
-      const forkStart = pts[2];
-      const forkPts: Array<[number, number]> = [
-        forkStart,
-        [forkStart[0] + (cfg.dx * 20 + 18) * uiScale, forkStart[1] + (cfg.dy * 14 - 22) * uiScale],
-        [forkStart[0] + (cfg.dx * 38 + 8) * uiScale,  forkStart[1] + (cfg.dy * 28 - 40) * uiScale],
-      ];
-      drawSharpLightning(forkPts, 2.4 * cfg.scale * uiScale);
+      drawSharpLightningFromBuffers(ctx, LIGHTNING_PTS_X, LIGHTNING_PTS_Y, 7, 4.2 * cfg.scale * uiScale);
+      const fx0 = LIGHTNING_PTS_X[2];
+      const fy0 = LIGHTNING_PTS_Y[2];
+      LIGHTNING_FORK_X[0] = fx0;
+      LIGHTNING_FORK_Y[0] = fy0;
+      LIGHTNING_FORK_X[1] = fx0 + (cfg.dx * 20 + 18) * uiScale;
+      LIGHTNING_FORK_Y[1] = fy0 + (cfg.dy * 14 - 22) * uiScale;
+      LIGHTNING_FORK_X[2] = fx0 + (cfg.dx * 38 + 8) * uiScale;
+      LIGHTNING_FORK_Y[2] = fy0 + (cfg.dy * 28 - 40) * uiScale;
+      drawSharpLightningFromBuffers(ctx, LIGHTNING_FORK_X, LIGHTNING_FORK_Y, 3, 2.4 * cfg.scale * uiScale);
     }
     ctx.restore();
   }
@@ -628,8 +677,8 @@ export function renderComboFeverOverlay2D(
 
       const isMultiChar = kp.label.length >= 3;
       const fontPx = isMultiChar ? subFontPx : mainFontPx;
-      ctx.font = `800 ${fontPx}px "Inter", "Noto Sans CJK SC", "Segoe UI", system-ui, sans-serif`;
-      const textW = ctx.measureText(kp.label).width;
+      const fontSpec = `800 ${fontPx}px "Inter", "Noto Sans CJK SC", "Segoe UI", system-ui, sans-serif`;
+      const textW = measureKeycapTextWidth(ctx, fontSpec, kp.label);
       const w = Math.max(Math.round(38 * uiScale), Math.ceil(textW + 18 * uiScale));
 
       const rawKeyScr = anchors.projectWorld(kp.worldX, kp.worldY, kp.worldZ);

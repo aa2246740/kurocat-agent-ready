@@ -625,14 +625,17 @@ async function test_v3_ansi_65_space_bottom_and_combo_fever() {
   assert.match(src, /id:\s*'SPACE'.*row:\s*4,\s*uStart:\s*3\.75,\s*uWidth:\s*6\.25/);
   assert.match(src, /BezierFrogArmTube/);
 
-  const { ComboFeverController } = await import('../../src/studio/comboFeverVfx.ts');
+  const { ComboFeverController, COMBO_FEVER_CONFIG } = await import('../../src/studio/comboFeverVfx.ts');
   const ctrl = new ComboFeverController();
   assert.equal(ctrl.tier, 0);
-  for (let i = 0; i < 7; i++) { ctrl.recordKeyHit('F', { x: -0.2, y: 0.08, z: 0.85 }); ctrl.step(1 / 60); }
+  // 旧阈值 25 连击不应提前触发限界突破（LV.3）
+  for (let i = 0; i < 18; i++) { ctrl.recordKeyHit('F', { x: -0.2, y: 0.08, z: 0.85 }); ctrl.step(1 / 60); }
   assert.equal(ctrl.tier, 1);
-  for (let i = 0; i < 10; i++) { ctrl.recordKeyHit('J', { x: 0.2, y: 0.08, z: 0.85 }); ctrl.step(1 / 60); }
+  for (let i = 0; i < 7; i++) { ctrl.recordKeyHit('F', { x: -0.2, y: 0.08, z: 0.85 }); ctrl.step(1 / 60); }
+  assert.ok(ctrl.tier < 3, '25 hits must no longer trigger LV.3 limit-break');
+  for (let i = 0; i < 20; i++) { ctrl.recordKeyHit('J', { x: 0.2, y: 0.08, z: 0.85 }); ctrl.step(1 / 60); }
   assert.equal(ctrl.tier, 2);
-  for (let i = 0; i < 12; i++) { ctrl.recordKeyHit('K', { x: 0.3, y: 0.08, z: 0.85 }); ctrl.step(1 / 60); }
+  for (let i = 0; i < COMBO_FEVER_CONFIG.maxHits - 45; i++) { ctrl.recordKeyHit('K', { x: 0.3, y: 0.08, z: 0.85 }); ctrl.step(1 / 60); }
   assert.equal(ctrl.tier, 3);
   assert.equal(ctrl.energy, 1);
   for (let i = 0; i < 300; i++) ctrl.step(1 / 30);

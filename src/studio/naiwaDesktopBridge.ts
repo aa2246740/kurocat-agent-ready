@@ -71,6 +71,7 @@ export class NaiwaDesktopBridge {
   private fxCtx: CanvasRenderingContext2D | null = null;
   private readonly webglCanvas: HTMLCanvasElement;
   private visible = false;
+  private fxDirty = false;
   private lastMouseNX = 0.5;
   private lastMouseNY = 0.5;
   private pendingLayout: 'ansi65' | 'ansi108' = 'ansi65';
@@ -144,6 +145,7 @@ export class NaiwaDesktopBridge {
       this.fxCanvas.style.display = active ? 'block' : 'none';
       if (!active && this.fxCtx) {
         this.fxCtx.clearRect(0, 0, this.fxCanvas.width, this.fxCanvas.height);
+        this.fxDirty = false;
       }
     }
     if (!active && this.stage) {
@@ -216,9 +218,12 @@ export class NaiwaDesktopBridge {
   public isBusy(): boolean {
     if (!this.visible || !this.stage) return false;
     return (
-      this.stage.getHeldKeyVisuals().length > 0 ||
+      !this.stage.isSettled() ||
       this.combo.displayEnergy > 0.02 ||
-      this.combo.popups.length > 0
+      this.combo.popups.length > 0 ||
+      this.combo.callouts.length > 0 ||
+      this.combo.sparks.length > 0 ||
+      this.combo.bursts.length > 0
     );
   }
 
@@ -267,11 +272,18 @@ export class NaiwaDesktopBridge {
       if (this.fxCanvas.width !== w || this.fxCanvas.height !== h) {
         this.fxCanvas.width = w;
         this.fxCanvas.height = h;
+        this.fxDirty = true;
       }
-      if (!showKeyBubbles && this.combo.tier === 0) {
-        this.fxCtx.clearRect(0, 0, w, h);
+      const hasFx = this.combo.hasActiveVisuals(showKeyBubbles && !privacyMode);
+      if (!hasFx) {
+        // 仅在由有画面转为空画面时清屏一次，避免空载每帧触碰 2D Canvas 导致 WebKit 合成层重提交
+        if (this.fxDirty) {
+          this.fxCtx.clearRect(0, 0, w, h);
+          this.fxDirty = false;
+        }
       } else {
         renderComboFeverOverlay2D(this.fxCtx, w, h, this.combo, st.getProjectedAnchors(this.camera, w, h));
+        this.fxDirty = true;
       }
     }
   }
@@ -283,10 +295,15 @@ export class NaiwaDesktopBridge {
       window.removeEventListener('blur', this.onDomBlurBound);
       this.browserListenersAttached = false;
     }
+    if (this.stage) {
+      this.stage.dispose();
+      this.stage = null;
+    }
     if (this.fxCanvas) {
       this.fxCanvas.remove();
       this.fxCanvas = null;
       this.fxCtx = null;
+      this.fxDirty = false;
     }
   }
 }

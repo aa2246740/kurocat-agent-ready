@@ -855,7 +855,8 @@ function extractSDFGeometry(
   colorAndOutlineFn: (x: number, y: number, z: number, outCol: [number, number, number]) => number
 ): THREE.BufferGeometry {
   const dummyMat = new THREE.MeshBasicMaterial();
-  const mc = new MarchingCubes(res, dummyMat, false, false, 340000);
+  const maxPolyCount = Math.min(180000, Math.max(24000, Math.round(res * res * 24)));
+  const mc = new MarchingCubes(res, dummyMat, false, false, maxPolyCount);
   mc.isolation = 0.0;
   const field = mc.field;
   const { cx, cy, cz, halfSpan } = bounds;
@@ -876,21 +877,50 @@ function extractSDFGeometry(
   mc.update();
   const rawGeo = mc.geometry;
   const drawCount = (mc as unknown as { count: number }).count;
-  const srcPos = rawGeo.getAttribute('position') as THREE.BufferAttribute;
+  const srcPosArr = (rawGeo.getAttribute('position') as THREE.BufferAttribute).array as Float32Array;
 
-  const positions = new Float32Array(drawCount * 3);
-  const normals = new Float32Array(drawCount * 3);
-  const colors = new Float32Array(drawCount * 3);
-  const outlineMask = new Float32Array(drawCount);
-  const aoAttr = new Float32Array(drawCount);
+  // 先做空间量化顶点焊接（非索引三角汤 -> 索引网格），将顶点数与后续牛顿投影/AO 计算量同时削减 ~5-6 倍
+  const vertMap = new Map<number, number>();
+  const indices = drawCount > 65535 ? new Uint32Array(drawCount) : new Uint16Array(drawCount);
+  const uniqSrc = new Float32Array(drawCount * 3);
+  let uniqueCount = 0;
+
+  for (let i = 0; i < drawCount; i++) {
+    const sx = srcPosArr[i * 3];
+    const sy = srcPosArr[i * 3 + 1];
+    const sz = srcPosArr[i * 3 + 2];
+    const kx = Math.round(sx * 4096) + 16384;
+    const ky = Math.round(sy * 4096) + 16384;
+    const kz = Math.round(sz * 4096) + 16384;
+    const key = (kx * 32768 + ky) * 32768 + kz;
+    let vid = vertMap.get(key);
+    if (vid === undefined) {
+      vid = uniqueCount++;
+      vertMap.set(key, vid);
+      uniqSrc[vid * 3] = sx;
+      uniqSrc[vid * 3 + 1] = sy;
+      uniqSrc[vid * 3 + 2] = sz;
+    }
+    indices[i] = vid;
+  }
+
+  // 立即释放 MarchingCubes 内部大缓冲，避免常驻数十 MB 临时内存
+  rawGeo.dispose();
+  dummyMat.dispose();
+
+  const positions = new Float32Array(uniqueCount * 3);
+  const normals = new Float32Array(uniqueCount * 3);
+  const colors = new Float32Array(uniqueCount * 3);
+  const outlineMask = new Float32Array(uniqueCount);
+  const aoAttr = new Float32Array(uniqueCount);
 
   const eps = halfSpan * 0.0024;
   const colBuf: [number, number, number] = [0, 0, 0];
 
-  for (let i = 0; i < drawCount; i++) {
-    let wx = cx + srcPos.getX(i) * halfSpan;
-    let wy = cy + srcPos.getY(i) * halfSpan;
-    let wz = cz + srcPos.getZ(i) * halfSpan;
+  for (let i = 0; i < uniqueCount; i++) {
+    let wx = cx + uniqSrc[i * 3] * halfSpan;
+    let wy = cy + uniqSrc[i * 3 + 1] * halfSpan;
+    let wz = cz + uniqSrc[i * 3 + 2] * halfSpan;
 
     for (let iter = 0; iter < 2; iter++) {
       const d = sdfFn(wx, wy, wz);
@@ -925,14 +955,55 @@ function extractSDFGeometry(
     aoAttr[i] = evalVolumetricSDFAmbientOcclusion(sdfFn, wx, wy, wz, nx, ny, nz);
   }
 
+  const finalIndices =
+    uniqueCount <= 65535 && !(indices instanceof Uint16Array)
+      ? new Uint16Array(indices)
+      : indices;
+
   const outGeo = new THREE.BufferGeometry();
   outGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   outGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   outGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   outGeo.setAttribute('aOutlineMask', new THREE.BufferAttribute(outlineMask, 1));
   outGeo.setAttribute('aAO', new THREE.BufferAttribute(aoAttr, 1));
-  dummyMat.dispose();
+  outGeo.setIndex(new THREE.BufferAttribute(finalIndices, 1));
   return outGeo;
+}
+
+// 通过 X 轴严格镜像复用手掌/脚掌 SDF 索引网格，避免对称肢体重复执行 MarchingCubes
+function mirrorSDFGeometryX(src: THREE.BufferGeometry): THREE.BufferGeometry {
+  const srcPos = (src.getAttribute('position') as THREE.BufferAttribute).array as Float32Array;
+  const srcNrm = (src.getAttribute('normal') as THREE.BufferAttribute).array as Float32Array;
+  const srcCol = (src.getAttribute('color') as THREE.BufferAttribute).array as Float32Array;
+  const srcMask = (src.getAttribute('aOutlineMask') as THREE.BufferAttribute).array as Float32Array;
+  const srcAo = (src.getAttribute('aAO') as THREE.BufferAttribute).array as Float32Array;
+
+  const pos = new Float32Array(srcPos);
+  const nrm = new Float32Array(srcNrm);
+  for (let i = 0; i < pos.length; i += 3) {
+    pos[i] = -pos[i];
+    nrm[i] = -nrm[i];
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(new Float32Array(srcCol), 3));
+  out.setAttribute('aOutlineMask', new THREE.BufferAttribute(new Float32Array(srcMask), 1));
+  out.setAttribute('aAO', new THREE.BufferAttribute(new Float32Array(srcAo), 1));
+
+  const srcIdx = src.getIndex();
+  if (srcIdx) {
+    const arr = srcIdx.array;
+    const flipped = arr instanceof Uint32Array ? new Uint32Array(arr.length) : new Uint16Array(arr.length);
+    for (let i = 0; i < arr.length; i += 3) {
+      flipped[i] = arr[i];
+      flipped[i + 1] = arr[i + 2];
+      flipped[i + 2] = arr[i + 1];
+    }
+    out.setIndex(new THREE.BufferAttribute(flipped, 1));
+  }
+  return out;
 }
 
 class BezierFrogArmTube {
@@ -949,6 +1020,9 @@ class BezierFrogArmTube {
   private readonly N = new THREE.Vector3();
   private readonly B = new THREE.Vector3();
   private readonly tmp = new THREE.Vector3();
+  private readonly lastCtrl = new Float32Array(12);
+  private readonly lastEndTangent = new THREE.Vector3(0, 0, 1);
+  private hasLastCtrl = false;
 
   constructor(
     segs: number,
@@ -1047,6 +1121,23 @@ class BezierFrogArmTube {
     p3: THREE.Vector3,
     outEndTangent: THREE.Vector3
   ): void {
+    const lc = this.lastCtrl;
+    if (
+      this.hasLastCtrl &&
+      Math.abs(p0.x - lc[0]) < 2e-4 && Math.abs(p0.y - lc[1]) < 2e-4 && Math.abs(p0.z - lc[2]) < 2e-4 &&
+      Math.abs(c1.x - lc[3]) < 2e-4 && Math.abs(c1.y - lc[4]) < 2e-4 && Math.abs(c1.z - lc[5]) < 2e-4 &&
+      Math.abs(c2.x - lc[6]) < 2e-4 && Math.abs(c2.y - lc[7]) < 2e-4 && Math.abs(c2.z - lc[8]) < 2e-4 &&
+      Math.abs(p3.x - lc[9]) < 2e-4 && Math.abs(p3.y - lc[10]) < 2e-4 && Math.abs(p3.z - lc[11]) < 2e-4
+    ) {
+      outEndTangent.copy(this.lastEndTangent);
+      return;
+    }
+    lc[0] = p0.x; lc[1] = p0.y; lc[2] = p0.z;
+    lc[3] = c1.x; lc[4] = c1.y; lc[5] = c1.z;
+    lc[6] = c2.x; lc[7] = c2.y; lc[8] = c2.z;
+    lc[9] = p3.x; lc[10] = p3.y; lc[11] = p3.z;
+    this.hasLastCtrl = true;
+
     const { segs, rad, pts, cosT, sinT, T, N, B, tmp } = this;
     for (let i = 0; i <= segs; i++) {
       const u = i / segs;
@@ -1076,7 +1167,10 @@ class BezierFrogArmTube {
         N.crossVectors(T, B).normalize();
       }
       B.crossVectors(T, N).normalize();
-      if (i === segs) outEndTangent.copy(T);
+      if (i === segs) {
+        this.lastEndTangent.copy(T);
+        outEndTangent.copy(T);
+      }
 
       const u = i / segs;
       const radius = mix(this.rRoot, this.rTip, smoothstep(0.0, 0.95, u)) * (1 + 0.08 * Math.sin(u * Math.PI));
@@ -1128,59 +1222,186 @@ class Spring3 {
   }
 }
 
-function createTaperedKeycapGeometry(w: number, d: number, h: number): THREE.BufferGeometry {
-  const geo = new THREE.BoxGeometry(w, h, d, 1, 1, 1);
+function createUnitTaperedKeycapGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.BoxGeometry(1, 1, 1, 1, 1, 1);
   const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const isTop = new Float32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
+    isTop[i] = nrm.getY(i) > 0.7 ? 1.0 : 0.0;
     const y = pos.getY(i);
     if (y > 0) {
       pos.setX(i, pos.getX(i) * 0.80);
-      pos.setZ(i, pos.getZ(i) * 0.76 - d * 0.03);
+      pos.setZ(i, pos.getZ(i) * 0.76 - 0.03);
     }
   }
   geo.computeVertexNormals();
+  geo.setAttribute('aIsTop', new THREE.BufferAttribute(isTop, 1));
   return geo;
 }
 
-function makeKeyLegendTex(label: string, bgHex: string, fgHex: string, uWidth: number): THREE.Texture {
+function buildKeycapAtlasTexture(
+  keyDefs: readonly AnsiKeyDef[]
+): { tex: THREE.Texture; uvRects: Float32Array } {
+  const count = keyDefs.length;
+  const uvRects = new Float32Array(count * 4);
   if (typeof document === 'undefined') {
+    for (let i = 0; i < count; i++) {
+      uvRects[i * 4] = 0;
+      uvRects[i * 4 + 1] = 0;
+      uvRects[i * 4 + 2] = 1;
+      uvRects[i * 4 + 3] = 1;
+    }
     const dt = new THREE.DataTexture(new Uint8Array([245, 243, 235, 255]), 1, 1);
     dt.needsUpdate = true;
-    return dt;
+    return { tex: dt, uvRects };
   }
-  const cw = Math.max(128, Math.round(128 * uWidth));
-  const ch = 128;
+
+  const atlasW = 1024;
+  const cellH = 64;
+  const pad = 4;
+  const rects: Array<{ x: number; y: number; w: number; h: number }> = new Array(count);
+  let curX = pad;
+  let curY = pad;
+  for (let i = 0; i < count; i++) {
+    const cw = Math.max(64, Math.round(64 * keyDefs[i].uWidth));
+    if (curX + cw + pad > atlasW) {
+      curX = pad;
+      curY += cellH + pad;
+    }
+    rects[i] = { x: curX, y: curY, w: cw, h: cellH };
+    curX += cw + pad;
+  }
+  const rawH = curY + cellH + pad;
+  let atlasH = 256;
+  while (atlasH < rawH && atlasH < 2048) atlasH *= 2;
+
   const c = document.createElement('canvas');
-  c.width = cw;
-  c.height = ch;
+  c.width = atlasW;
+  c.height = atlasH;
   const g = c.getContext('2d')!;
+  g.clearRect(0, 0, atlasW, atlasH);
 
-  g.fillStyle = bgHex;
-  g.fillRect(0, 0, cw, ch);
+  for (let i = 0; i < count; i++) {
+    const def = keyDefs[i];
+    const r = rects[i];
+    const bgHex =
+      def.accent === 'orange' ? '#f59e0b' :
+      def.accent === 'mod' ? '#dedbd1' : '#f7f5ec';
+    const fgHex = def.accent === 'orange' ? '#241402' : '#1b1e26';
 
-  g.strokeStyle = 'rgba(255,255,255,0.46)';
-  g.lineWidth = 5;
-  g.strokeRect(5, 5, cw - 10, ch - 10);
+    g.fillStyle = bgHex;
+    g.fillRect(r.x, r.y, r.w, r.h);
 
-  g.fillStyle = fgHex;
-  const isLong = label.length >= 4 && label !== '━━━━';
-  const fSize = label === '━━━━' ? 30 : isLong ? 32 : label.length >= 2 ? 38 : 56;
-  g.font = `900 ${fSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  if (label === '━━━━') {
-    g.fillStyle = 'rgba(28, 18, 4, 0.30)';
-    g.beginPath();
-    g.roundRect(cw * 0.30, ch * 0.44, cw * 0.40, 14, 7);
-    g.fill();
-  } else {
-    g.fillText(label, cw * 0.5, ch * 0.52);
+    g.strokeStyle = 'rgba(255,255,255,0.46)';
+    g.lineWidth = 2.5;
+    g.strokeRect(r.x + 2.5, r.y + 2.5, r.w - 5, r.h - 5);
+
+    g.fillStyle = fgHex;
+    const label = def.label;
+    const isLong = label.length >= 4 && label !== '━━━━';
+    const fSize = label === '━━━━' ? 15 : isLong ? 16 : label.length >= 2 ? 19 : 28;
+    g.font = `900 ${fSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    if (label === '━━━━') {
+      g.fillStyle = 'rgba(28, 18, 4, 0.30)';
+      g.beginPath();
+      g.roundRect(r.x + r.w * 0.30, r.y + r.h * 0.44, r.w * 0.40, 7, 3.5);
+      g.fill();
+    } else {
+      g.fillText(label, r.x + r.w * 0.5, r.y + r.h * 0.52);
+    }
+
+    uvRects[i * 4] = (r.x + 0.5) / atlasW;
+    uvRects[i * 4 + 1] = 1.0 - (r.y + r.h - 0.5) / atlasH;
+    uvRects[i * 4 + 2] = (r.w - 1.0) / atlasW;
+    uvRects[i * 4 + 3] = (r.h - 1.0) / atlasH;
   }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  return tex;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return { tex, uvRects };
+}
+
+function createInstancedKeycapMaterial(atlasTex: THREE.Texture): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uAtlas: { value: atlasTex },
+      uKeyDir: { value: new THREE.Vector3(2.1, 4.3, 3.8).normalize() },
+      uFillDir: { value: new THREE.Vector3(-2.4, 2.1, 2.6).normalize() },
+    },
+    vertexShader: /* glsl */ `
+      attribute float aIsTop;
+      attribute vec4 aUvRect;
+      attribute vec3 aSideColor;
+      attribute vec4 aEmissive;
+
+      varying vec2 vUv;
+      varying float vIsTop;
+      varying vec4 vUvRect;
+      varying vec3 vSideColor;
+      varying vec4 vEmissive;
+      varying vec3 vWorldNormal;
+
+      void main() {
+        vUv = uv;
+        vIsTop = aIsTop;
+        vUvRect = aUvRect;
+        vSideColor = aSideColor;
+        vEmissive = aEmissive;
+
+        vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        mat3 instLinear = mat3(modelMatrix) * mat3(instanceMatrix);
+        vec3 nX = instLinear[0];
+        vec3 nY = instLinear[1];
+        vec3 nZ = instLinear[2];
+        vec3 invSq = vec3(
+          1.0 / max(dot(nX, nX), 1e-6),
+          1.0 / max(dot(nY, nY), 1e-6),
+          1.0 / max(dot(nZ, nZ), 1e-6)
+        );
+        vWorldNormal = normalize(instLinear * (normal * invSq));
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uAtlas;
+      uniform vec3 uKeyDir;
+      uniform vec3 uFillDir;
+
+      varying vec2 vUv;
+      varying float vIsTop;
+      varying vec4 vUvRect;
+      varying vec3 vSideColor;
+      varying vec4 vEmissive;
+      varying vec3 vWorldNormal;
+
+      void main() {
+        vec3 baseCol;
+        if (vIsTop > 0.5) {
+          vec2 atlasUv = vUvRect.xy + vUv * vUvRect.zw;
+          baseCol = texture2D(uAtlas, atlasUv).rgb;
+        } else {
+          baseCol = vSideColor;
+        }
+
+        vec3 N = normalize(vWorldNormal);
+        float ndKey = max(dot(N, uKeyDir), 0.0);
+        float ndFill = max(dot(N, uFillDir), 0.0);
+        vec3 lit = baseCol * (0.62 + ndKey * 0.44 + ndFill * 0.16 * vec3(1.0, 0.99, 0.94));
+        if (vIsTop > 0.5 && vEmissive.a > 0.001) {
+          lit += vEmissive.rgb * vEmissive.a;
+        }
+        gl_FragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
 }
 
 function makeShadowDisc(rx: number, rz: number, alpha = 0.16): THREE.Mesh {
@@ -1191,15 +1412,15 @@ function makeShadowDisc(rx: number, rz: number, alpha = 0.16): THREE.Mesh {
     return m;
   }
   const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
+  c.width = 128;
+  c.height = 128;
   const g = c.getContext('2d')!;
-  const grad = g.createRadialGradient(128, 128, 12, 128, 128, 122);
+  const grad = g.createRadialGradient(64, 64, 6, 64, 64, 61);
   grad.addColorStop(0, `rgba(42, 34, 20, ${alpha})`);
   grad.addColorStop(0.58, `rgba(42, 34, 20, ${alpha * 0.34})`);
   grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
   g.fillStyle = grad;
-  g.fillRect(0, 0, 256, 256);
+  g.fillRect(0, 0, 128, 128);
   const tex = new THREE.CanvasTexture(c);
   const m = new THREE.Mesh(
     new THREE.PlaneGeometry(rx * 2, rz * 2),
@@ -1212,8 +1433,13 @@ function makeShadowDisc(rx: number, rz: number, alpha = 0.16): THREE.Mesh {
 
 export interface KeyRuntimeEntry {
   def: AnsiKeyDef;
-  mesh: THREE.Mesh;
-  topMat: THREE.MeshStandardMaterial;
+  instanceIndex: number;
+  lx: number;
+  lz: number;
+  kw: number;
+  kd: number;
+  kh: number;
+  rot180: boolean;
   baseLocalY: number;
   press: number;
   worldHitPos: THREE.Vector3;
@@ -1280,6 +1506,45 @@ export class NaiwaV3Stage {
 
   private readonly kbGroup = new THREE.Group();
   private readonly kbCaseMat: THREE.MeshStandardMaterial;
+  private kbKeycapsMesh: THREE.InstancedMesh | null = null;
+  private kbKeycapGeo: THREE.BufferGeometry | null = null;
+  private kbKeycapMat: THREE.ShaderMaterial | null = null;
+  private kbAtlasTex: THREE.Texture | null = null;
+  private kbEmissiveAttr: THREE.InstancedBufferAttribute | null = null;
+  private readonly kbStaticMeshes: THREE.Mesh[] = [];
+  private readonly activePressKeys = new Set<string>();
+  private readonly effByIdScratch = new Map<string, LimbEffectorId | 'shockwave'>();
+  private readonly keyDummyMat = new THREE.Matrix4();
+  private readonly keyDummyPos = new THREE.Vector3();
+  private readonly keyDummyQuatId = new THREE.Quaternion();
+  private readonly keyDummyQuat180 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+  private readonly keyDummyScale = new THREE.Vector3();
+  // 每帧零分配复用的向量与矩阵缓存
+  private readonly tmpV0 = new THREE.Vector3();
+  private readonly tmpV1 = new THREE.Vector3();
+  private readonly tmpV2 = new THREE.Vector3();
+  private readonly tmpV3 = new THREE.Vector3();
+  private readonly tmpV4 = new THREE.Vector3();
+  private readonly tmpV5 = new THREE.Vector3();
+  private readonly tmpV6 = new THREE.Vector3();
+  private readonly tmpV7 = new THREE.Vector3();
+  private readonly tmpV8 = new THREE.Vector3();
+  private readonly tmpV9 = new THREE.Vector3();
+  private readonly tmpV10 = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
+  private readonly tmpPressDir = new THREE.Vector3(0, -0.10, 0.995).normalize();
+  private readonly tmpStompDir = new THREE.Vector3(0, -0.06, 0.998).normalize();
+  private readonly tmpM4 = new THREE.Matrix4();
+  private readonly tmpHandGoalL = new THREE.Vector3();
+  private readonly tmpHandGoalR = new THREE.Vector3();
+  private readonly tmpProjVec = new THREE.Vector3();
+  private readonly tmpTongueP3 = new THREE.Vector3();
+  private readonly tmpTongueC1 = new THREE.Vector3();
+  private readonly tmpTongueC2 = new THREE.Vector3();
+  private readonly tmpTongueT = new THREE.Vector3();
+  private readonly tmpTongueN = new THREE.Vector3(1, 0, 0);
+  private readonly tmpTongueB = new THREE.Vector3();
+  private readonly tmpMouthWorld = new THREE.Vector3();
   private readonly mouseGroup = new THREE.Group();
   private readonly mouseBtnL: THREE.Mesh;
   private readonly mouseBtnR: THREE.Mesh;
@@ -1370,7 +1635,7 @@ export class NaiwaV3Stage {
     this.armUniforms = createSeatedUniforms(this.palette, style, false);
 
     this.bodyGeo = extractSDFGeometry(
-      118,
+      68,
       { cx: 0, cy: 0.66, cz: 0.08, halfSpan: 0.72 },
       evalSeatedNaiwaTorsoSDF,
       (wx, wy, wz, outCol) => this.computeBodyVertexColor(wx, wy, wz, outCol)
@@ -1396,7 +1661,7 @@ export class NaiwaV3Stage {
       eyeHolder.rotation.x = -0.03;
 
       const eyeMat = this.createCrispFrogEyeMaterial(this.palette, style === 'anime-mtoon');
-      const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.058, 48, 36), eyeMat);
+      const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.058, 28, 20), eyeMat);
       sphere.scale.set(1.0, 1.03, 0.88);
       eyeHolder.add(sphere);
 
@@ -1405,7 +1670,7 @@ export class NaiwaV3Stage {
         new THREE.Vector3(0.0, 0.028, 0.060),
         new THREE.Vector3(0.046, -0.004, 0.054)
       );
-      const happyArc = new THREE.Mesh(new THREE.TubeGeometry(arcCurve, 16, 0.0068, 8, false), arcMat);
+      const happyArc = new THREE.Mesh(new THREE.TubeGeometry(arcCurve, 12, 0.0068, 6, false), arcMat);
       happyArc.visible = false;
       eyeHolder.add(happyArc);
 
@@ -1416,10 +1681,10 @@ export class NaiwaV3Stage {
     const armSkinMat = createSeatedSkinMaterial(this.armUniforms, false);
     this.armOutlineMat = createSeatedOutlineMaterial(this.armUniforms, this.palette.outlineInk, 0.0068);
 
-    this.rightArmTube = new BezierFrogArmTube(24, 18, armSkinMat, this.armOutlineMat, this.palette, 0.094, 0.054);
-    this.leftArmTube = new BezierFrogArmTube(24, 18, armSkinMat, this.armOutlineMat, this.palette, 0.094, 0.054);
-    this.rightLegTube = new BezierFrogArmTube(24, 18, armSkinMat, this.armOutlineMat, this.palette, 0.118, 0.060);
-    this.leftLegTube = new BezierFrogArmTube(24, 18, armSkinMat, this.armOutlineMat, this.palette, 0.118, 0.060);
+    this.rightArmTube = new BezierFrogArmTube(18, 12, armSkinMat, this.armOutlineMat, this.palette, 0.094, 0.054);
+    this.leftArmTube = new BezierFrogArmTube(18, 12, armSkinMat, this.armOutlineMat, this.palette, 0.094, 0.054);
+    this.rightLegTube = new BezierFrogArmTube(18, 12, armSkinMat, this.armOutlineMat, this.palette, 0.118, 0.060);
+    this.leftLegTube = new BezierFrogArmTube(18, 12, armSkinMat, this.armOutlineMat, this.palette, 0.118, 0.060);
 
     this.root.add(
       this.rightArmTube.fillMesh,
@@ -1432,37 +1697,32 @@ export class NaiwaV3Stage {
       this.leftLegTube.outlineMesh
     );
 
-    const buildHandGeo = (sideSign: number) =>
-      extractSDFGeometry(
-        64,
-        { cx: 0, cy: 0, cz: 0.065, halfSpan: 0.115 },
-        (x, y, z) => evalFrogHandPadSDF(x, y, z, sideSign),
-        (_x, _y, z, outCol) => {
-          const tip = smoothstep(0.0, 0.115, z);
-          lerp3(outCol, this.palette.limbOliveMid, this.palette.limbOliveDark, 0.25 + 0.65 * tip);
-          return smoothstep(0.005, 0.035, z);
-        }
-      );
-
-    const buildFootGeo = (sideSign: number) =>
-      extractSDFGeometry(
-        64,
-        { cx: 0, cy: 0, cz: 0.075, halfSpan: 0.130 },
-        (x, y, z) => evalFrogFootPadSDF(x, y, z, sideSign),
-        (_x, _y, z, outCol) => {
-          const tip = smoothstep(0.0, 0.135, z);
-          lerp3(outCol, this.palette.limbOliveMid, this.palette.limbOliveDark, 0.25 + 0.65 * tip);
-          return smoothstep(0.005, 0.035, z);
-        }
-      );
-
-    this.rightHandGeo = buildHandGeo(-1);
-    this.leftHandGeo = buildHandGeo(1);
+    // 右侧手脚执行一次焊接 SDF，左侧通过严格 X 轴镜像复用，消除一半 MarchingCubes 计算
+    this.rightHandGeo = extractSDFGeometry(
+      36,
+      { cx: 0, cy: 0, cz: 0.065, halfSpan: 0.115 },
+      (x, y, z) => evalFrogHandPadSDF(x, y, z, -1),
+      (_x, _y, z, outCol) => {
+        const tip = smoothstep(0.0, 0.115, z);
+        lerp3(outCol, this.palette.limbOliveMid, this.palette.limbOliveDark, 0.25 + 0.65 * tip);
+        return smoothstep(0.005, 0.035, z);
+      }
+    );
+    this.leftHandGeo = mirrorSDFGeometryX(this.rightHandGeo);
     this.rightHandGrp.add(new THREE.Mesh(this.rightHandGeo, armSkinMat), new THREE.Mesh(this.rightHandGeo, this.armOutlineMat));
     this.leftHandGrp.add(new THREE.Mesh(this.leftHandGeo, armSkinMat), new THREE.Mesh(this.leftHandGeo, this.armOutlineMat));
 
-    this.rightFootGeo = buildFootGeo(-1);
-    this.leftFootGeo = buildFootGeo(1);
+    this.rightFootGeo = extractSDFGeometry(
+      36,
+      { cx: 0, cy: 0, cz: 0.075, halfSpan: 0.130 },
+      (x, y, z) => evalFrogFootPadSDF(x, y, z, -1),
+      (_x, _y, z, outCol) => {
+        const tip = smoothstep(0.0, 0.135, z);
+        lerp3(outCol, this.palette.limbOliveMid, this.palette.limbOliveDark, 0.25 + 0.65 * tip);
+        return smoothstep(0.005, 0.035, z);
+      }
+    );
+    this.leftFootGeo = mirrorSDFGeometryX(this.rightFootGeo);
     this.rightFootGrp.add(new THREE.Mesh(this.rightFootGeo, armSkinMat), new THREE.Mesh(this.rightFootGeo, this.armOutlineMat));
     this.leftFootGrp.add(new THREE.Mesh(this.leftFootGeo, armSkinMat), new THREE.Mesh(this.leftFootGeo, this.armOutlineMat));
 
@@ -1493,11 +1753,11 @@ export class NaiwaV3Stage {
     this.tongueMesh = new THREE.Mesh(this.tongueGeo, tongueMat);
     this.tongueMesh.frustumCulled = false;
     this.tongueMesh.visible = false;
-    this.tongueTipMesh = new THREE.Mesh(new THREE.SphereGeometry(0.026, 22, 18), tongueMat);
+    this.tongueTipMesh = new THREE.Mesh(new THREE.SphereGeometry(0.026, 14, 10), tongueMat);
     this.tongueTipMesh.scale.set(1.08, 0.88, 1.12);
     this.tongueTipMesh.visible = false;
 
-    const sealGeo = new THREE.RingGeometry(0.032, 0.056, 32);
+    const sealGeo = new THREE.RingGeometry(0.032, 0.056, 24);
     sealGeo.rotateX(-Math.PI / 2);
     const sealMat = new THREE.MeshBasicMaterial({
       color: '#fb7185',
@@ -1523,13 +1783,13 @@ export class NaiwaV3Stage {
     const bodyMat = new THREE.MeshStandardMaterial({ color: '#f7f6ef', roughness: 0.26, metalness: 0.04 });
     const seamMat = new THREE.MeshBasicMaterial({ color: '#22252e' });
 
-    const lowerShell = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.124, 0.028, 32), seamMat);
+    const lowerShell = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.124, 0.028, 20), seamMat);
     lowerShell.scale.set(0.84, 1, 1.18);
     lowerShell.position.y = 0.014;
     this.mouseGroup.add(lowerShell);
 
     const palmDome = new THREE.Mesh(
-      new THREE.SphereGeometry(0.122, 32, 20, 0, Math.PI * 2, 0, Math.PI * 0.5),
+      new THREE.SphereGeometry(0.122, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.5),
       bodyMat
     );
     palmDome.scale.set(0.84, 0.62, 1.18);
@@ -1537,10 +1797,10 @@ export class NaiwaV3Stage {
     this.mouseGroup.add(palmDome);
 
     const plateGeo = new THREE.BoxGeometry(0.082, 0.014, 0.095);
-    this.mouseBtnL = new THREE.Mesh(plateGeo, bodyMat.clone());
+    this.mouseBtnL = new THREE.Mesh(plateGeo, bodyMat);
     this.mouseBtnL.position.set(0.046, 0.068, 0.048);
     this.mouseBtnL.rotation.x = 0.24;
-    this.mouseBtnR = new THREE.Mesh(plateGeo, bodyMat.clone());
+    this.mouseBtnR = new THREE.Mesh(plateGeo, bodyMat);
     this.mouseBtnR.position.set(-0.046, 0.068, 0.048);
     this.mouseBtnR.rotation.x = 0.24;
 
@@ -1549,7 +1809,7 @@ export class NaiwaV3Stage {
     centerSplit.rotation.x = 0.22;
 
     this.mouseWheel = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.020, 0.020, 0.014, 20),
+      new THREE.CylinderGeometry(0.020, 0.020, 0.014, 14),
       new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.3 })
     );
     this.mouseWheel.rotation.z = Math.PI / 2;
@@ -1663,10 +1923,55 @@ export class NaiwaV3Stage {
     });
   }
 
-  public rebuildAnsiKeyboard(): void {
+  private disposeKeyboardResources(): void {
     while (this.kbGroup.children.length > 0) {
       this.kbGroup.remove(this.kbGroup.children[0]);
     }
+    for (const m of this.kbStaticMeshes) {
+      m.geometry.dispose();
+      if (m.material !== this.kbCaseMat) {
+        if (Array.isArray(m.material)) {
+          for (const mat of m.material) mat.dispose();
+        } else {
+          m.material.dispose();
+        }
+      }
+    }
+    this.kbStaticMeshes.length = 0;
+    if (this.kbKeycapsMesh) {
+      this.kbKeycapsMesh.dispose();
+      this.kbKeycapsMesh = null;
+    }
+    if (this.kbKeycapGeo) {
+      this.kbKeycapGeo.dispose();
+      this.kbKeycapGeo = null;
+    }
+    if (this.kbKeycapMat) {
+      this.kbKeycapMat.dispose();
+      this.kbKeycapMat = null;
+    }
+    if (this.kbAtlasTex) {
+      this.kbAtlasTex.dispose();
+      this.kbAtlasTex = null;
+    }
+    this.kbEmissiveAttr = null;
+    this.activePressKeys.clear();
+  }
+
+  private writeKeyInstanceTransform(entry: KeyRuntimeEntry): void {
+    if (!this.kbKeycapsMesh) return;
+    this.keyDummyPos.set(entry.lx, entry.baseLocalY - entry.press * 0.020, entry.lz);
+    this.keyDummyScale.set(entry.kw, entry.kh, entry.kd);
+    this.keyDummyMat.compose(
+      this.keyDummyPos,
+      entry.rot180 ? this.keyDummyQuat180 : this.keyDummyQuatId,
+      this.keyDummyScale
+    );
+    this.kbKeycapsMesh.setMatrixAt(entry.instanceIndex, this.keyDummyMat);
+  }
+
+  public rebuildAnsiKeyboard(): void {
+    this.disposeKeyboardResources();
     this.keys.clear();
 
     const is108 = this.kbLayout === 'ansi108';
@@ -1692,6 +1997,7 @@ export class NaiwaV3Stage {
     const chassis = new THREE.Mesh(new THREE.BoxGeometry(frameW, 0.056, frameD), this.kbCaseMat);
     chassis.position.y = -0.008;
     this.kbGroup.add(chassis);
+    this.kbStaticMeshes.push(chassis);
 
     const usbPortZ = rot180 ? frameD * 0.5 + 0.002 : -frameD * 0.5 - 0.002;
     const rearAccent = new THREE.Mesh(
@@ -1705,6 +2011,7 @@ export class NaiwaV3Stage {
     );
     usbHole.position.copy(rearAccent.position);
     this.kbGroup.add(rearAccent, usbHole);
+    this.kbStaticMeshes.push(rearAccent, usbHole);
 
     const switchPlate = new THREE.Mesh(
       new THREE.BoxGeometry(totalW + 0.018, 0.012, totalD + 0.018),
@@ -1712,11 +2019,36 @@ export class NaiwaV3Stage {
     );
     switchPlate.position.y = 0.018;
     this.kbGroup.add(switchPlate);
+    this.kbStaticMeshes.push(switchPlate);
 
     const halfCols = cols * 0.5;
     const halfRows = rows * 0.5;
 
-    for (const def of keyDefs) {
+    // 全部 68/108 颗键帽合并为单张共享字根图集 + 单个 InstancedMesh（1 次 DrawCall）
+    const { tex: atlasTex, uvRects } = buildKeycapAtlasTexture(keyDefs);
+    const unitGeo = createUnitTaperedKeycapGeometry();
+    const keyCount = keyDefs.length;
+    const sideColors = new Float32Array(keyCount * 3);
+    const emissiveArr = new Float32Array(keyCount * 4);
+    const colTmp = new THREE.Color();
+
+    unitGeo.setAttribute('aUvRect', new THREE.InstancedBufferAttribute(uvRects, 4));
+    unitGeo.setAttribute('aSideColor', new THREE.InstancedBufferAttribute(sideColors, 3));
+    const emissiveAttr = new THREE.InstancedBufferAttribute(emissiveArr, 4);
+    unitGeo.setAttribute('aEmissive', emissiveAttr);
+
+    const keycapMat = createInstancedKeycapMaterial(atlasTex);
+    const instMesh = new THREE.InstancedMesh(unitGeo, keycapMat, keyCount);
+    instMesh.frustumCulled = false;
+
+    this.kbAtlasTex = atlasTex;
+    this.kbKeycapGeo = unitGeo;
+    this.kbKeycapMat = keycapMat;
+    this.kbKeycapsMesh = instMesh;
+    this.kbEmissiveAttr = emissiveAttr;
+
+    for (let idx = 0; idx < keyCount; idx++) {
+      const def = keyDefs[idx];
       const isTall2U = is108 && (def.id === 'NUMADD' || def.id === 'NUMENTER');
       const kw = def.uWidth * unit - 0.007;
       const kd = (isTall2U ? 2.0 : 1.0) * unit - 0.007;
@@ -1728,40 +2060,37 @@ export class NaiwaV3Stage {
       const lx = rot180 ? (halfCols - uCenter) * unit : (uCenter - halfCols) * unit;
       const lz = rot180 ? (halfRows - rCenter) * unit : (rCenter - halfRows) * unit;
 
-      const bgHex =
-        def.accent === 'orange' ? '#f59e0b' :
-        def.accent === 'mod' ? '#dedbd1' : '#f7f5ec';
-      const fgHex = def.accent === 'orange' ? '#241402' : '#1b1e26';
       const sideHex =
         def.accent === 'orange' ? '#d97706' :
         def.accent === 'mod' ? '#c7c3b7' : '#e5e2d7';
+      colTmp.set(sideHex);
+      sideColors[idx * 3] = colTmp.r;
+      sideColors[idx * 3 + 1] = colTmp.g;
+      sideColors[idx * 3 + 2] = colTmp.b;
 
-      const geo = createTaperedKeycapGeometry(kw, kd, kh);
-      const topMat = new THREE.MeshStandardMaterial({
-        map: makeKeyLegendTex(def.label, bgHex, fgHex, def.uWidth),
-        roughness: 0.38,
-        emissive: new THREE.Color('#000000'),
-        emissiveIntensity: 0.0,
-      });
-      const sideMat = new THREE.MeshStandardMaterial({ color: sideHex, roughness: 0.46 });
-      const mesh = new THREE.Mesh(geo, [sideMat, sideMat, topMat, sideMat, sideMat, sideMat]);
       const baseLocalY = 0.038;
-      mesh.position.set(lx, baseLocalY, lz);
-      if (rot180) mesh.rotation.y = Math.PI;
-      this.kbGroup.add(mesh);
-
       const worldHitPos = new THREE.Vector3(lx, baseLocalY + kh * 0.5, lz);
       worldHitPos.applyEuler(this.kbGroup.rotation).add(this.kbGroup.position);
 
-      this.keys.set(def.id, {
+      const entry: KeyRuntimeEntry = {
         def,
-        mesh,
-        topMat,
+        instanceIndex: idx,
+        lx,
+        lz,
+        kw,
+        kd,
+        kh,
+        rot180,
         baseLocalY,
         press: 0,
         worldHitPos,
-      });
+      };
+      this.keys.set(def.id, entry);
+      this.writeKeyInstanceTransform(entry);
     }
+
+    instMesh.instanceMatrix.needsUpdate = true;
+    this.kbGroup.add(instMesh);
 
     if (this.heldKeys.size > 0) {
       this.heldKeys.clear();
@@ -1977,6 +2306,7 @@ export class NaiwaV3Stage {
     const id = resolved.id;
     const entry = this.keys.get(id) ?? this.keys.get('SPACE')!;
     entry.press = 1.0;
+    this.activePressKeys.add(entry.def.id);
 
     const existing = this.heldKeys.get(id);
     this.heldKeys.set(id, {
@@ -2034,6 +2364,7 @@ export class NaiwaV3Stage {
       const entry = this.keys.get(id);
       if (!entry) continue;
       entry.press = 1.0;
+      this.activePressKeys.add(entry.def.id);
       this.heldKeys.set(id, {
         entry,
         pressedAt: this.simTime,
@@ -2115,7 +2446,7 @@ export class NaiwaV3Stage {
     heroCenter: ScreenPt;
     projectWorld: (wx: number, wy: number, wz: number) => ScreenPt;
   } {
-    const tmp = new THREE.Vector3();
+    const tmp = this.tmpProjVec;
     const projectWorld = (wx: number, wy: number, wz: number): ScreenPt => {
       tmp.set(wx, wy, wz).project(camera);
       return {
@@ -2160,18 +2491,14 @@ export class NaiwaV3Stage {
     this.tongueTipMesh.visible = true;
 
     const p0 = mouthOrigin;
-    const p3 = new THREE.Vector3().lerpVectors(mouthOrigin, tipGoal, ext);
-    const latSign = tipGoal.x >= mouthOrigin.x ? 1 : -1;
+    const p3 = this.tmpTongueP3.lerpVectors(mouthOrigin, tipGoal, ext);
     const wave = Math.sin(this.simTime * 18) * 0.018 * ext;
-    // Lively S-curve whip parabola (arches up from open frog mouth, then swoops down onto the keycap suction pad!)
-    // Launch straight forward (+Z) from DEAD-CENTER of the open frog mouth, then arc gracefully down onto the central keycap!
-    // True S-curve in screen-X & 3D-Y while keeping tangent at p0 strictly emerging out of the center of the dark-red mouth!
-    const c1 = new THREE.Vector3(
+    const c1 = this.tmpTongueC1.set(
       p0.x - 0.075 * ext + wave,
       p0.y - 0.04 * ext,
       p0.z + 0.30 * ext
     );
-    const c2 = new THREE.Vector3(
+    const c2 = this.tmpTongueC2.set(
       p3.x + 0.095 * ext - wave * 0.5,
       p3.y + 0.22 * ext,
       mix(p0.z, p3.z, 0.72) + 0.12 * ext
@@ -2182,18 +2509,20 @@ export class NaiwaV3Stage {
     for (let i = 0; i <= segs; i++) {
       const u = i / segs;
       const m = 1 - u;
+      const m2 = m * m;
+      const u2 = u * u;
       this.tongueCurvePts[i].set(
-        m * m * m * p0.x + 3 * m * m * u * c1.x + 3 * m * u * u * c2.x + u * u * u * p3.x,
-        m * m * m * p0.y + 3 * m * m * u * c1.y + 3 * m * u * u * c2.y + u * u * u * p3.y,
-        m * m * m * p0.z + 3 * m * m * u * c1.z + 3 * m * u * u * c2.z + u * u * u * p3.z
+        m2 * m * p0.x + 3 * m2 * u * c1.x + 3 * m * u2 * c2.x + u2 * u * p3.x,
+        m2 * m * p0.y + 3 * m2 * u * c1.y + 3 * m * u2 * c2.y + u2 * u * p3.y,
+        m2 * m * p0.z + 3 * m2 * u * c1.z + 3 * m * u2 * c2.z + u2 * u * p3.z
       );
     }
 
     const pos = (this.tongueGeo.getAttribute('position') as THREE.BufferAttribute).array as Float32Array;
     const nrm = (this.tongueGeo.getAttribute('normal') as THREE.BufferAttribute).array as Float32Array;
-    const T = new THREE.Vector3();
-    const N = new THREE.Vector3(1, 0, 0);
-    const B = new THREE.Vector3();
+    const T = this.tmpTongueT;
+    const N = this.tmpTongueN;
+    const B = this.tmpTongueB;
 
     for (let i = 0; i <= segs; i++) {
       T.subVectors(this.tongueCurvePts[Math.min(segs, i + 1)], this.tongueCurvePts[Math.max(0, i - 1)]).normalize();
@@ -2227,6 +2556,17 @@ export class NaiwaV3Stage {
     this.tongueTipMesh.position.copy(p3);
   }
 
+  public isSettled(): boolean {
+    if (this.heldKeys.size > 0 || this.activePressKeys.size > 0) return false;
+    if (this.simTime <= this.mousingUntil || this.mousePressL > 0.01 || this.mousePressR > 0.01) return false;
+    if (this.rightFootU > 0.01 || this.leftFootU > 0.01) return false;
+    if (this.bodyUniforms.uAwakenGlow.value > 0.02 || this.awakenEnergy > 0.02 || this.awakenTier > 0) return false;
+    if (this.rightHandSpring.vel.lengthSq() > 1e-4 || this.leftHandSpring.vel.lengthSq() > 1e-4) return false;
+    if (this.mouseSpring.vel.lengthSq() > 1e-4) return false;
+    if (Math.abs(this.sSquashY.velocity) > 0.02 || Math.abs(this.sBelly.velocity) > 0.02) return false;
+    return true;
+  }
+
   public step(dt: number): void {
     const safeDt = clamp(dt, 0, 0.05);
     this.simTime += safeDt;
@@ -2242,30 +2582,54 @@ export class NaiwaV3Stage {
       this.recomputeChordAllocation();
     }
 
-    const effById = new Map<string, LimbEffectorId | 'shockwave'>();
-    for (const b of this.lastChordResult.bindings) effById.set(b.keyId, b.effector);
-    for (const [id, k] of this.keys.entries()) {
-      if (this.heldKeys.has(id)) {
-        k.press = 1.0;
-      } else {
-        k.press = Math.max(0, k.press - safeDt * 13);
+    // 仅更新处于按压或回弹状态的键帽实例，静止帧零矩阵计算、零 GPU 上传
+    if (this.activePressKeys.size > 0 && this.kbKeycapsMesh && this.kbEmissiveAttr) {
+      this.effByIdScratch.clear();
+      for (const b of this.lastChordResult.bindings) {
+        this.effByIdScratch.set(b.keyId, b.effector);
       }
-      k.mesh.position.y = k.baseLocalY - k.press * 0.020;
-      if (k.press > 0.08) {
-        const eff = effById.get(id);
-        if (eff === 'tongue') k.topMat.emissive.set('#fb7185');
-        else if (eff === 'leftFoot' || eff === 'rightFoot') k.topMat.emissive.set('#84cc16');
-        else k.topMat.emissive.set('#f59e0b');
-        k.topMat.emissiveIntensity = k.press * 0.44;
-      } else {
-        k.topMat.emissiveIntensity = 0.0;
+      const emArr = this.kbEmissiveAttr.array as Float32Array;
+      let dirty = false;
+      for (const id of this.activePressKeys) {
+        const k = this.keys.get(id);
+        if (!k) {
+          this.activePressKeys.delete(id);
+          continue;
+        }
+        if (this.heldKeys.has(id)) {
+          k.press = 1.0;
+        } else {
+          k.press = Math.max(0, k.press - safeDt * 13);
+        }
+        this.writeKeyInstanceTransform(k);
+        const o = k.instanceIndex * 4;
+        if (k.press > 0.08) {
+          const eff = this.effByIdScratch.get(id);
+          if (eff === 'tongue') {
+            emArr[o] = 0.984; emArr[o + 1] = 0.443; emArr[o + 2] = 0.522;
+          } else if (eff === 'leftFoot' || eff === 'rightFoot') {
+            emArr[o] = 0.518; emArr[o + 1] = 0.800; emArr[o + 2] = 0.086;
+          } else {
+            emArr[o] = 0.961; emArr[o + 1] = 0.620; emArr[o + 2] = 0.043;
+          }
+          emArr[o + 3] = k.press * 0.44;
+        } else {
+          emArr[o] = 0; emArr[o + 1] = 0; emArr[o + 2] = 0; emArr[o + 3] = 0;
+          if (!this.heldKeys.has(id) && k.press <= 0) {
+            this.activePressKeys.delete(id);
+          }
+        }
+        dirty = true;
+      }
+      if (dirty) {
+        this.kbKeycapsMesh.instanceMatrix.needsUpdate = true;
+        this.kbEmissiveAttr.needsUpdate = true;
       }
     }
 
     const chord = this.lastChordResult;
     const tongueTargetKey = chord.byEffector.tongue;
 
-    // Trigger ballistic 0.24s tongue whip when 5th key first engages or switches keyId!
     if (tongueTargetKey) {
       if (this.lastTongueKeyId !== tongueTargetKey.id) {
         this.lastTongueKeyId = tongueTargetKey.id;
@@ -2319,13 +2683,19 @@ export class NaiwaV3Stage {
       this.auraFloorMesh.visible = false;
     }
 
-    // Lean cozy forward slightly when reaching multi-key chords so limbs stay short & plump!
     this.sLeanZ.target = chord.bindings.length >= 3 ? 0.14 : chord.bindings.length >= 1 ? 0.09 : 0.01;
 
-    const limbKeys = chord.bindings.filter(b => b.effector !== 'tongue' && b.effector !== 'shockwave');
-    if (limbKeys.length > 0) {
-      const meanLimbX = limbKeys.reduce((acc, b) => acc + b.target.x, 0) / limbKeys.length;
-      this.sShiftX.target = clamp(meanLimbX * 0.52, -0.25, 0.25);
+    let limbSumX = 0;
+    let limbCount = 0;
+    for (let i = 0; i < chord.bindings.length; i++) {
+      const b = chord.bindings[i];
+      if (b.effector !== 'tongue' && b.effector !== 'shockwave') {
+        limbSumX += b.target.x;
+        limbCount++;
+      }
+    }
+    if (limbCount > 0) {
+      this.sShiftX.target = clamp((limbSumX / limbCount) * 0.52, -0.25, 0.25);
     } else {
       this.sShiftX.target *= Math.exp(-5.0 * safeDt);
     }
@@ -2374,15 +2744,16 @@ export class NaiwaV3Stage {
 
     this.headGroup.rotation.set(pitch * 0.94, yaw * 0.94, 0, 'YXZ');
 
-    for (const e of this.eyeMeshes) {
-      const isArc = (this.faceMode === 'happyArc' || this.faceMode === 'bellyLaugh') && !isTongueWhipping;
-      const isFierce = this.faceMode === 'limitBreak';
-      e.sphere.visible = !isArc;
-      e.happyArc.visible = isArc;
-
+    const isArcEyes = (this.faceMode === 'happyArc' || this.faceMode === 'bellyLaugh') && !isTongueWhipping;
+    const isFierceEyes = this.faceMode === 'limitBreak';
+    const fierceSlant = isFierceEyes ? 0.88 : this.faceMode === 'focused' || chord.activeFootCount > 0 ? 0.28 : 0.0;
+    for (let i = 0; i < this.eyeMeshes.length; i++) {
+      const e = this.eyeMeshes[i];
+      e.sphere.visible = !isArcEyes;
+      e.happyArc.visible = isArcEyes;
       e.eyeMat.uniforms.uSide.value = e.side;
       e.eyeMat.uniforms.uGaze.value.copy(this.gaze);
-      e.eyeMat.uniforms.uFierceSlant.value = isFierce ? 0.88 : this.faceMode === 'focused' || chord.activeFootCount > 0 ? 0.28 : 0.0;
+      e.eyeMat.uniforms.uFierceSlant.value = fierceSlant;
     }
 
     if (this.simTime > this.mousingUntil) {
@@ -2398,39 +2769,30 @@ export class NaiwaV3Stage {
     // --- 1. HANDS ('rightHand' on -X, 'leftHand' on +X) ---
     const evalHandGoal = (
       side: -1 | 1,
-      assignedKey: ChordKeyTarget | undefined
-    ): { goal: THREE.Vector3; onDesk: boolean } => {
+      assignedKey: ChordKeyTarget | undefined,
+      outGoal: THREE.Vector3
+    ): boolean => {
       if (side < 0 && this.simTime <= this.mousingUntil) {
-        return {
-          goal: new THREE.Vector3(mPos.x + 0.015, mPos.y + 0.072, mPos.z - 0.055),
-          onDesk: true,
-        };
+        outGoal.set(mPos.x + 0.015, mPos.y + 0.072, mPos.z - 0.055);
+        return true;
       }
       if (assignedKey && this.faceMode !== 'bellyLaugh') {
-        return {
-          goal: new THREE.Vector3(
-            assignedKey.x,
-            assignedKey.y + 0.018,
-            assignedKey.z - 0.132
-          ),
-          onDesk: true,
-        };
+        outGoal.set(assignedKey.x, assignedKey.y + 0.018, assignedKey.z - 0.132);
+        return true;
       }
       const laughBounce = this.faceMode === 'bellyLaugh' ? Math.sin(this.simTime * 18) * 0.032 : 0;
-      return {
-        goal: new THREE.Vector3(
-          this.petGroup.position.x + side * 0.245,
-          0.515 + breathe * 0.008 + laughBounce,
-          this.petGroup.position.z + 0.525 + breathe * 0.012 + belly * 0.026
-        ),
-        onDesk: false,
-      };
+      outGoal.set(
+        this.petGroup.position.x + side * 0.245,
+        0.515 + breathe * 0.008 + laughBounce,
+        this.petGroup.position.z + 0.525 + breathe * 0.012 + belly * 0.026
+      );
+      return false;
     };
 
-    const rHandState = evalHandGoal(-1, chord.byEffector.rightHand);
-    const lHandState = evalHandGoal(1, chord.byEffector.leftHand);
-    const rWrist = this.rightHandSpring.step(rHandState.goal, safeDt);
-    const lWrist = this.leftHandSpring.step(lHandState.goal, safeDt);
+    const rOnDesk = evalHandGoal(-1, chord.byEffector.rightHand, this.tmpHandGoalR);
+    const lOnDesk = evalHandGoal(1, chord.byEffector.leftHand, this.tmpHandGoalL);
+    const rWrist = this.rightHandSpring.step(this.tmpHandGoalR, safeDt);
+    const lWrist = this.leftHandSpring.step(this.tmpHandGoalL, safeDt);
 
     const updateSingleArm = (
       side: -1 | 1,
@@ -2441,31 +2803,27 @@ export class NaiwaV3Stage {
     ) => {
       const px = this.petGroup.position.x;
       const pz = this.petGroup.position.z;
-      const shoulder = new THREE.Vector3(
-        px + side * 0.235,
-        0.715 + squash * 0.016,
-        pz + 0.105
-      );
+      const shoulder = this.tmpV0.set(px + side * 0.235, 0.715 + squash * 0.016, pz + 0.105);
       const dist = shoulder.distanceTo(wrist);
       const elbowBow = onDesk ? clamp(0.24 + (0.92 - dist) * 0.22, 0.19, 0.34) : 0.20;
       const arcLift = onDesk ? clamp(0.14 + (0.95 - dist) * 0.18, 0.11, 0.24) : 0.01;
 
-      const c1 = new THREE.Vector3().lerpVectors(shoulder, wrist, 0.36);
+      const c1 = this.tmpV1.lerpVectors(shoulder, wrist, 0.36);
       c1.x += side * elbowBow;
       c1.y += onDesk ? arcLift * 0.55 : -0.03;
       c1.z += onDesk ? 0.10 : 0.12;
 
-      const c2 = new THREE.Vector3().lerpVectors(shoulder, wrist, 0.72);
+      const c2 = this.tmpV2.lerpVectors(shoulder, wrist, 0.72);
       c2.x += side * (elbowBow * 0.52);
       c2.y += onDesk ? arcLift * 0.95 : -0.02;
       c2.z += onDesk ? 0.08 : 0.11;
 
-      // Hard ellipsoid clearance guard around Naiwa's pot-belly so arm tubes NEVER pass inside the belly!
-      for (const ctrl of [c1, c2]) {
+      const minClearR = 0.505;
+      for (let ci = 0; ci < 2; ci++) {
+        const ctrl = ci === 0 ? c1 : c2;
         const dx = ctrl.x - px;
         const dz = ctrl.z - (pz + 0.14);
         const rHoriz = Math.hypot(dx, dz);
-        const minClearR = 0.505;
         if (ctrl.y < 0.76 && rHoriz < minClearR && rHoriz > 1e-4) {
           const push = minClearR / rHoriz;
           ctrl.x = px + dx * push;
@@ -2473,31 +2831,28 @@ export class NaiwaV3Stage {
         }
       }
 
-      const endTangent = new THREE.Vector3();
+      const endTangent = this.tmpV3;
       tube.updateCurve(shoulder, c1, c2, wrist, endTangent);
 
       if (onDesk) {
         handGrp.position.copy(wrist);
-        const pressDir = new THREE.Vector3(0, -0.10, 0.995).normalize();
-        const lookTarget = wrist.clone().add(pressDir);
-        const m4 = new THREE.Matrix4().lookAt(lookTarget, wrist, new THREE.Vector3(0, 1, 0));
-        handGrp.quaternion.setFromRotationMatrix(m4);
+        const lookTarget = this.tmpV4.copy(wrist).add(this.tmpPressDir);
+        this.tmpM4.lookAt(lookTarget, wrist, this.tmpUp);
+        handGrp.quaternion.setFromRotationMatrix(this.tmpM4);
       } else {
-        // Lay 4-finger frog hand FLAT & SPLAYED against the round pot-belly surface normal (IMG_7646 1:1 — zero 2-prong crab claw!)
         handGrp.position.copy(wrist).addScaledVector(endTangent, -0.028);
-        const bellyCenter = new THREE.Vector3(px, 0.495, pz + 0.155);
-        const surfNormal = wrist.clone().sub(bellyCenter).normalize();
-        const acrossBelly = new THREE.Vector3(-side * 0.92, -0.04, 0.38);
-        // Project acrossBelly onto tangent plane of pot-belly
+        const bellyCenter = this.tmpV4.set(px, 0.495, pz + 0.155);
+        const surfNormal = this.tmpV5.copy(wrist).sub(bellyCenter).normalize();
+        const acrossBelly = this.tmpV6.set(-side * 0.92, -0.04, 0.38);
         acrossBelly.addScaledVector(surfNormal, -acrossBelly.dot(surfNormal)).normalize();
-        const lookTarget = handGrp.position.clone().add(acrossBelly);
-        const m4 = new THREE.Matrix4().lookAt(lookTarget, handGrp.position, surfNormal);
-        handGrp.quaternion.setFromRotationMatrix(m4);
+        const lookTarget = this.tmpV7.copy(handGrp.position).add(acrossBelly);
+        this.tmpM4.lookAt(lookTarget, handGrp.position, surfNormal);
+        handGrp.quaternion.setFromRotationMatrix(this.tmpM4);
       }
     };
 
-    updateSingleArm(-1, this.rightArmTube, this.rightHandGrp, rWrist, rHandState.onDesk);
-    updateSingleArm(1, this.leftArmTube, this.leftHandGrp, lWrist, lHandState.onDesk);
+    updateSingleArm(-1, this.rightArmTube, this.rightHandGrp, rWrist, rOnDesk);
+    updateSingleArm(1, this.leftArmTube, this.leftHandGrp, lWrist, lOnDesk);
 
     // --- 2. CROSS-LEGGED LEGS ('盘腿坐' -> Plump Frog Feet!) ---
     const rfTargetKey = chord.byEffector.rightFoot;
@@ -2528,47 +2883,35 @@ export class NaiwaV3Stage {
       uRaw: number
     ) => {
       const u = smoothstep(0, 1, uRaw);
-      const hip = new THREE.Vector3(
-        this.petGroup.position.x + side * 0.225,
-        0.205,
-        this.petGroup.position.z + 0.085
-      );
+      const px = this.petGroup.position.x;
+      const pz = this.petGroup.position.z;
+      const hip = this.tmpV0.set(px + side * 0.225, 0.205, pz + 0.085);
 
       const restV0 = {
-        x: this.petGroup.position.x + restAnkle.x,
+        x: px + restAnkle.x,
         y: restAnkle.y,
-        z: this.petGroup.position.z + restAnkle.z,
+        z: pz + restAnkle.z,
       };
       const bez = evalCrossLeggedFootBezier(restV0, keyGoal, side, u);
-      const ankle = new THREE.Vector3(bez.x, bez.y, bez.z);
+      const ankle = this.tmpV1.set(bez.x, bez.y, bez.z);
 
-      const kneeRestC1 = new THREE.Vector3(this.petGroup.position.x + side * 0.48, 0.138, this.petGroup.position.z + 0.24);
-      const kneeRestC2 = new THREE.Vector3(this.petGroup.position.x + side * 0.22, restAnkle.y + 0.025, restV0.z - 0.03);
+      const kneeRestC1 = this.tmpV2.set(px + side * 0.48, 0.138, pz + 0.24);
+      const kneeRestC2 = this.tmpV3.set(px + side * 0.22, restAnkle.y + 0.025, restV0.z - 0.03);
+      const kneeActC1 = this.tmpV4.set(mix(hip.x, ankle.x, 0.35) + side * 0.16, 0.29, mix(hip.z, ankle.z, 0.35) + 0.03);
+      const kneeActC2 = this.tmpV5.set(mix(hip.x, ankle.x, 0.72) + side * 0.06, ankle.y + 0.11, ankle.z - 0.06);
 
-      const kneeActC1 = new THREE.Vector3(
-        mix(hip.x, ankle.x, 0.35) + side * 0.16,
-        0.29,
-        mix(hip.z, ankle.z, 0.35) + 0.03
-      );
-      const kneeActC2 = new THREE.Vector3(
-        mix(hip.x, ankle.x, 0.72) + side * 0.06,
-        ankle.y + 0.11,
-        ankle.z - 0.06
-      );
+      const c1 = this.tmpV6.lerpVectors(kneeRestC1, kneeActC1, u);
+      const c2 = this.tmpV7.lerpVectors(kneeRestC2, kneeActC2, u);
 
-      const c1 = new THREE.Vector3().lerpVectors(kneeRestC1, kneeActC1, u);
-      const c2 = new THREE.Vector3().lerpVectors(kneeRestC2, kneeActC2, u);
-
-      const endTangent = new THREE.Vector3();
+      const endTangent = this.tmpV8;
       tube.updateCurve(hip, c1, c2, ankle, endTangent);
 
       footGrp.position.copy(ankle);
-      const restDir = new THREE.Vector3(-side * 0.88, -0.05, 0.46).normalize();
-      const stompDir = new THREE.Vector3(0, -0.06, 0.998).normalize();
-      const footDir = new THREE.Vector3().lerpVectors(restDir, stompDir, u).normalize();
-      const lookAtPt = ankle.clone().add(footDir);
-      const m4 = new THREE.Matrix4().lookAt(lookAtPt, ankle, new THREE.Vector3(0, 1, 0));
-      footGrp.quaternion.setFromRotationMatrix(m4);
+      const restDir = this.tmpV9.set(-side * 0.88, -0.05, 0.46).normalize();
+      const footDir = this.tmpV10.lerpVectors(restDir, this.tmpStompDir, u).normalize();
+      const lookAtPt = this.tmpV4.copy(ankle).add(footDir);
+      this.tmpM4.lookAt(lookAtPt, ankle, this.tmpUp);
+      footGrp.quaternion.setFromRotationMatrix(this.tmpM4);
     };
 
     updateSingleLeg(-1, this.rightLegTube, this.rightFootGrp, this.rightFootRest, this.rightFootKeyGoal, this.rightFootU);
@@ -2585,10 +2928,34 @@ export class NaiwaV3Stage {
       this.tongueSealRing.visible = false;
     }
 
-    // Lock tongue root to exact 3D world transform of headGroup (including petGroup pitch, roll, scale & shiftX!)
-    this.petGroup.updateMatrixWorld(true);
-    const mouthWorld = new THREE.Vector3(0, 1.008 - 0.89, 0.232 - 0.035).applyMatrix4(this.headGroup.matrixWorld);
-    this.updateTongueGeometry(mouthWorld, this.tongueTarget, tongueWhipExt);
+    if (tongueWhipExt >= 0.02) {
+      this.petGroup.updateMatrixWorld(true);
+      this.tmpMouthWorld.set(0, 1.008 - 0.89, 0.232 - 0.035).applyMatrix4(this.headGroup.matrixWorld);
+      this.updateTongueGeometry(this.tmpMouthWorld, this.tongueTarget, tongueWhipExt);
+    } else if (this.tongueMesh.visible || this.tongueTipMesh.visible) {
+      this.tongueMesh.visible = false;
+      this.tongueTipMesh.visible = false;
+    }
+  }
+
+  public dispose(): void {
+    this.disposeKeyboardResources();
+    this.bodyGeo.dispose();
+    this.rightHandGeo.dispose();
+    this.leftHandGeo.dispose();
+    this.rightFootGeo.dispose();
+    this.leftFootGeo.dispose();
+    this.tongueGeo.dispose();
+    this.rightArmTube.fillMesh.geometry.dispose();
+    this.leftArmTube.fillMesh.geometry.dispose();
+    this.rightLegTube.fillMesh.geometry.dispose();
+    this.leftLegTube.fillMesh.geometry.dispose();
+    this.bodyOutlineMat.dispose();
+    this.armOutlineMat.dispose();
+    this.auraPlumeMat.dispose();
+    this.auraFrontMat.dispose();
+    this.auraFloorMat.dispose();
+    this.kbCaseMat.dispose();
   }
 }
 

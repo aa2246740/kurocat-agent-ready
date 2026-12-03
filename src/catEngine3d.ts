@@ -3140,6 +3140,16 @@ export class KuroCatEngine3D {
     this.lastFrameMs = nowMs;
     if (this.isNaiwaActive()) {
       this.elapsed += dt;
+      // 奶蛙模式接入空载休眠计数：连续静止超过 12s 后进入深度低功耗呼吸并触发 WebKit 内存修剪
+      const naiwaIdleSec = Math.min(
+        this.elapsed - this.lastInput,
+        this.elapsed - this.cursorActiveAt,
+      );
+      if (this.naiwaBridge.isBusy() || naiwaIdleSec < 12.0) {
+        this.sleepAmt = Math.max(0, this.sleepAmt - dt * 2.5);
+      } else {
+        this.sleepAmt = Math.min(1, this.sleepAmt + dt * 0.45);
+      }
       this.naiwaBridge.stepAndRender(this.renderer, dt, this.showKeyBubbles, this.privacyMode);
     } else {
       this.update(dt);
@@ -3240,11 +3250,12 @@ export class KuroCatEngine3D {
     this.nextActiveFrameMs = 0;
     this.directRafMs = null;
     const workMs = performance.now() - workStart;
+    const isNaiwa = this.isNaiwaActive();
     const targetMs = handoverPending
       ? 66
       : this.sleepAmt > 0.95
-        ? (gameEcoActive ? 110 : 85)
-        : (gameEcoActive ? 75 : 55);
+        ? (isNaiwa ? 250 : gameEcoActive ? 110 : 85)
+        : (isNaiwa ? 100 : gameEcoActive ? 75 : 55);
     const sleepMs = Math.max(4, Math.round(targetMs - workMs - this.refreshMs * 0.35));
 
     this.rafId = null;
